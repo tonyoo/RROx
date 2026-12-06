@@ -1,5 +1,4 @@
--- RailLink RRWorld phase 1. Reads the live world and writes JSON files.
--- Does not call SaveGame, switch, or movement functions.
+-- RailLink RRWorld. Reads the world and runs host commands from inbox.jsonl.
 
 local TAG = "[RRWorld] "
 
@@ -43,17 +42,28 @@ local ok_boot, boot_err = pcall(function()
     local util = load_sibling("util")
     util.set_log(log)
     local ipc = load_sibling("ipc")(config, util)
-    local commands = load_sibling("commands")()
     local export = load_sibling("export")(config, util, ipc)
+    local commands = load_sibling("commands")(config, util, ipc, export)
 
     log("bridge dir " .. config.bridge_dir)
     log("commands enabled: " .. tostring(commands.enabled))
 
     local pending = false
+    local until_export = 0
+    local export_every = math.max(1, math.floor((config.live_interval_ms or 1000) / (config.poll_interval_ms or 100)))
     local function game_tick()
         pending = false
-        local ok, err = pcall(export.tick)
-        if not ok then log("tick error: " .. tostring(err)) end
+        local ran = false
+        local ok_cmd, err_cmd = pcall(function()
+            ran = commands.poll()
+        end)
+        if not ok_cmd then log("command error: " .. tostring(err_cmd)) end
+        until_export = until_export - 1
+        if ran or until_export <= 0 then
+            until_export = export_every
+            local ok, err = pcall(export.tick)
+            if not ok then log("tick error: " .. tostring(err)) end
+        end
     end
     _G.RRWorld_GameTick = game_tick
 
@@ -71,7 +81,7 @@ local ok_boot, boot_err = pcall(function()
     _G.RRWorld_Loop = loop_body
 
     local ok_loop, err_loop = pcall(function()
-        LoopAsync(config.live_interval_ms, loop_body)
+        LoopAsync(config.poll_interval_ms or 100, loop_body)
     end)
     log("timer " .. (ok_loop and "started" or ("FAILED: " .. tostring(err_loop))))
 
@@ -88,5 +98,5 @@ end)
 if not ok_boot then
     log("startup FAILED: " .. tostring(boot_err))
 else
-    log("ready: phase 1 exporter")
+    log("ready: phase 2 commands")
 end

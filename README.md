@@ -6,7 +6,7 @@ This replaces the old RROx injector. The old Electron app, DLL, and plugins stay
 
 ## Status
 
-Phase 1 exporter is in `RRWorld`. It writes `%APPDATA%\RROxBridge\world.json` and `world_tracks.json`. It does not send commands. Crane and chute commands stay off. The game copy is `ue4ss\Mods\RRWorld`, enabled next to RRAutoSave. Restart the game to load it. Checks are in `TEST_CHECKLIST.txt`.
+Phase 2 commands are in `RRWorld`. `send.bat` appends one line to `%APPDATA%\RROxBridge\inbox.jsonl`. Acks go to `events.jsonl`. Crane, chute, teleport-car, and cheat commands answer "not available". Restart the game to load this build. Checks are in `TEST_CHECKLIST.txt`.
 
 ## Layout
 
@@ -15,7 +15,7 @@ Phase 1 exporter is in `RRWorld`. It writes `%APPDATA%\RROxBridge\world.json` an
 | `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
 | `PLAN.txt` | The build plan (6 Dec 2026). |
 | `PHASE0.md` | Class inventory and the go / no-go. |
-| `RRWorld` | Phase 1 Lua exporter. |
+| `RRWorld` | World exporter and host commands. |
 | `schemas/world.example.json` | Shape of `world.json`. |
 | `TEST_CHECKLIST.txt` | What to check after a restart. |
 | `Archived-version` | Local git branch. Look here. Do not commit to it. |

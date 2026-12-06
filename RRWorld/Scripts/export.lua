@@ -397,17 +397,21 @@ return function(config, util, ipc)
             { "chutes", false },
             { "teleport", true },
             { "save", true },
-            { "teleport_car", false },
+            { "teleport_car", config.allow_teleport_car and true or false },
         })
     end
 
     local function ipc_block()
+        local seen, done, ev = 0, 0, 0
+        if ipc.ids then
+            seen, done, ev = ipc.ids()
+        end
         return util.omap({
             { "proto", 2 },
             { "boot_id", state.boot_id },
-            { "last_seen_id", 0 },
-            { "last_done_id", 0 },
-            { "event_seq", 0 },
+            { "last_seen_id", seen or 0 },
+            { "last_done_id", done or 0 },
+            { "event_seq", ev or 0 },
         })
     end
 
@@ -627,6 +631,10 @@ return function(config, util, ipc)
                 state.seq, #frame_rows, #player_rows, #switches, #industry_rows, #facilities
             ))
         end
+    end
+
+    function M.boot_id()
+        return state.boot_id
     end
 
     return M

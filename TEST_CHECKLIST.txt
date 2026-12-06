@@ -6,3 +6,12 @@ Phase 1 — restart the game, then check these. RRWorld does not send commands.
 4. world_tracks.json appears with the spline pieces. switches in world.json are the switch tracks only.
 5. Open a world.json while it is updating. It should parse. "bytes" is 10 digits and matches the file length. "complete" is true.
 6. UE4SS.log has no RRWorld tick error. The game stays playable. RRAutoSave is unchanged.
+
+Phase 2 — restart onto this build, stay in Aurora Falls, then:
+
+7. send.bat ping. events.jsonl gets an ack with ok true and msg pong in under half a second.
+8. send.bat save. RRLink1.sav appears under %LOCALAPPDATA%\arr\Saved\SaveGames.
+9. send.bat switch <id> <state> using a switch id from world.json. The next world.json shows that state.
+10. send.bat engine <id> regulator 0.5 on the Shay or the Porter. The ack names the setter, or says the value stayed put.
+11. send.bat teleport <x> <y> <z>. The ack says teleport called, z offset 500.
+12. A bad command id acks ok false. The game stays up.
