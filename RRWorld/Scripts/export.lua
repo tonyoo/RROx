@@ -171,6 +171,13 @@ return function(config, util, ipc)
         return util.omap(row)
     end
 
+    -- Id of another actor referenced by a property (coupled cars), or nil. Every read is pcall-wrapped in util.
+    local function frame_link(obj, prop)
+        local other = util.child(obj, prop)
+        if not other then return nil end
+        return util.id_of(other)
+    end
+
     local function export_frame(obj)
         if util.read_bool(obj, "bIsPreviewModel") then return nil end
         local id = util.id_of(obj)
@@ -183,6 +190,8 @@ return function(config, util, ipc)
         local valve = util.child(obj, "Myhandvalvecompressor")
         local boiler = util.child(obj, "MyBoiler")
         local comp = util.child(obj, "Mycompressor")
+        local tender = util.child(obj, "MyTender")
+        local sander = util.child(obj, "Mysander")
         local freight = util.child(obj, "FreightChild")
         local regulator = reg and util.read_number(reg, "OpenPercentage") or util.read_number(obj, "ThrottleInput")
         local reverser = nil
@@ -212,12 +221,29 @@ return function(config, util, ipc)
                 { "water", util.read_number(boiler, "CurrentWaterAmount") },
                 { "fuel", util.read_number(boiler, "CurrentFuel") },
                 { "fire", util.read_number(boiler, "CurrentFireTemperature") },
+                { "water_max", util.read_number(boiler, "MaxWaterAmount") },
+                { "fuel_max", util.read_number(boiler, "MaxFuel") },
+                { "pressure_max", util.read_number(boiler, "MaxBoilerPressure") },
             }) or nil },
             { "compressor", comp and util.omap({
                 { "pressure", util.read_number(comp, "CurrentAirPressure") },
             }) or nil },
             { "freight_type", freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil },
             { "freight_amount", freight and util.read_number(freight, "CurrentFreight") or nil },
+            { "is_tender", util.read_bool(obj, "bIsTender") },
+            { "fuel_type", util.read_enum(obj, "FrameFuelType") },
+            { "sand", sander and util.omap({
+                { "amount", util.read_number(sander, "SandAmount") },
+                { "max", util.read_number(sander, "MaxSandAmount") },
+            }) or nil },
+            { "tender", tender and util.omap({
+                { "fuel", util.read_number(tender, "CurrentFuelAmount") },
+                { "fuel_max", util.read_number(tender, "MaxFuelAmount") },
+                { "water", util.read_number(tender, "CurrentWaterAmount") },
+                { "water_max", util.read_number(tender, "MaxWaterAmount") },
+            }) or nil },
+            { "coupled_front", frame_link(obj, "CoupledCarFront") },
+            { "coupled_rear", frame_link(obj, "CoupledCarRear") },
         })
     end
 
