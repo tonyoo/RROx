@@ -1,0 +1,77 @@
+# RailLink install and everyday use
+
+RailLink has two parts:
+
+- **RRWorld**: a UE4SS Lua mod inside the game. It writes the live world to `%APPDATA%\RROxBridge` and runs host commands from the inbox there.
+- **RRMap**: a local web map at http://127.0.0.1:4732/. It reads those files. It never starts or stops the game.
+
+Game install on this PC: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 is already attached. The mods folder is `...\arr\Binaries\Win64\ue4ss\Mods` (called `Mods` below).
+
+## Install RRWorld (UE4SS already present)
+
+1. Close the game.
+2. Back up `Mods\mods.txt` (for example copy it to `mods.txt.bak`).
+3. Copy the repo folder `RRWorld\Scripts\*.lua` into `Mods\RRWorld\Scripts\`. Create the folders if they are missing. The six files are `main.lua`, `config.lua`, `util.lua`, `ipc.lua`, `export.lua` and `commands.lua`.
+4. In `Mods\mods.txt`, make sure there is a line `RRWorld : 1` **above** the `; Built-in keybinds, do not move up!` comment and `Keybinds : 1`. Edit with Notepad and keep it UTF-8. Do not use PowerShell `Set-Content` on it (that writes UTF-16).
+5. Start the game. In `Mods\RRWorld\RRWorld.log` you should see `script loaded`, `watchdog: armed every 5000 ms`, `tick armed (startup): LoopInGameThreadWithDelay 100 ms` and `ready: phase 2 commands, game-thread tick`.
+6. Load a world, wait out the 20 second grace period, and check that `%APPDATA%\RROxBridge\world.json` updates about once a second.
+
+Hot reload is off (`EnableHotReloadSystem = 0`), so **any Lua change needs a full game restart**. Settings are in `RRWorld\Scripts\config.lua` (restart after editing). `allow_cheats` and `allow_teleport_car` stay `false`.
+
+## Turn RRWorld off (without touching RRAutoSave)
+
+- Change only the RRWorld line in `Mods\mods.txt` to `RRWorld : 0` and restart the game. Leave the `RRAutoSave` line and the Keybinds lines exactly as they are.
+- Do not delete files from `Mods\RRAutoSave`. To turn RRWorld back on, set `RRWorld : 1` and restart.
+
+## RRAutoSave is currently off
+
+On 6 Dec 2026 (6:25 PM ET) RRAutoSave was turned off at Anthony's request: `Mods\mods.txt` has `RRAutoSave : 0`. The previous file is `Mods\mods.txt.bak-rrautosave`. The mod folder itself was left in place.
+
+- **While it is off the game does not autosave through that mod. Save by hand before you quit or restart.**
+- To turn it back on: set `RRAutoSave : 1` in `Mods\mods.txt` (keep it above `RRWorld : 1` and above the Keybinds comment), save as UTF-8, then restart the game. Its log is `Mods\RRAutoSave\RRAutoSave.log`.
+
+## Restart the game every 1-2 hours
+
+Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 Dec exporter stalls happened late in long sessions. Save, quit and restart the game about every 1 to 2 hours. The map can stay open; it shows "Waiting for world.json" until the new session exports, then carries on.
+
+## The map
+
+- **Start or restart:** double-click `RRMap\map.bat`. It first runs `kill_map.bat /nopause` (stops an old map server if one is running), then opens http://127.0.0.1:4732/ and runs `node server.js` in that window. Close the window to stop the server. Node.js must be installed.
+- **Stop only:** double-click `RRMap\kill_map.bat`. It stops only the node process that runs this folder's `server.js` or owns `127.0.0.1:4732`, never other node programs or non-node programs. It prints what it killed, or `no map server running`, and whether port 4732 is free. It pauses at the end; `kill_map.bat /nopause` does not.
+- **After an update:** HTML, CSS or JS changes need only Ctrl+F5 in the browser. A `server.js` change needs `map.bat` again (it restarts the server itself). A Lua change needs a game restart.
+- The server binds `127.0.0.1` only. Writes (`/api/command`, `/api/names`) need a loopback Host/Origin and a JSON body.
+
+### Top bar and Settings
+
+- **Ground** (top bar): Auto (the game's own map image for the level), game map + height lines, game minimap, none, or the old Pine Valley / Lake Valley tiles (manual only).
+- **Follow** keeps you centred; **Teleport** turns on teleport clicks (host only); **+ / -** zoom.
+- **Settings** button:
+  - **Tracks / Switches / Locomotives** colours; **Reset colors** restores the defaults.
+  - **Switch routes:** draws each switch's legs and marks the route it is set to.
+  - **Brake tint:** tints cars and locos red in proportion to their brake value.
+  - **Icons:** Custom (default), Game, or Dots.
+
+### Clicking things
+
+- Click a switch to see its routes and flip it (host only). If a click lands on several things, a **Choose** list opens.
+- Click a loco for its controls (regulator, brake, reverser, whistle; host only) and its **Supplies**: sand, boiler water, firebox fuel (coal or firewood), tender water and tender fuel, each as `amount / max (percent)`. A bar turns red under 15%. A dash means the export has no value yet (supplies need the game restarted onto the current RRWorld build). Amounts are in game units.
+- Click a car for its brake and freight. A tender car also shows its own water and fuel.
+- With Teleport on, a click moves you to that spot (host only). The game adds 500 to the height.
+
+### Names
+
+- Click the pencil next to **Name** in a car or loco popup, type up to 40 characters and press Save. "Use game name" removes your map name.
+- Map names are saved on this PC in `RRMap\data\names.json` and show in the popup title, the Choose list and the hover tooltip, with the game name in small text. They are keyed by level, type, number and game name when that is unique, otherwise by the frame id, which only lasts until the game restarts.
+- **Also rename in game (host only):** tick it before Save to also change the name (and optionally the number) in the game. The map sends `rename_frame`; the popup then shows "In game: ..." or "Game rename failed: ...". When the game name changes, the map drops its own override. The box is greyed out when you are not hosting a loaded world, or when the game is still on an RRWorld build without rename (restart the game).
+
+## Troubleshooting
+
+- **Map stuck on "Waiting for world.json":** the game is not exporting. Check that the game is in a world (not the menu) and that the grace period is over. Then read the end of `Mods\RRWorld\RRWorld.log`:
+  - `world seq=...` lines about every 30 s mean it is exporting; refresh the page.
+  - `watchdog: no tick for N s ..., re-arming #k` means the tick stalled and the watchdog restarted it.
+  - `tick error`, `command error` or `startup FAILED` lines, or no new lines at all, mean restart the game. Also look for `LUA_ERRRUN` in `ue4ss\UE4SS.log`.
+- **"Port 4732 already in use" or the page is old:** run `kill_map.bat`, then `map.bat`.
+- **A command never answers:** you are not the host, the id is from an older game session (ids change every load), or the exporter is stalled (see above).
+- **No supplies or no rename box:** restart the game so the current `export.lua` and `commands.lua` are loaded.
+- **Pencil greyed out:** the map server is older than the page; run `map.bat` again.
+- **Logs:** `Mods\RRWorld\RRWorld.log`, `ue4ss\UE4SS.log`, `Mods\RRAutoSave\RRAutoSave.log`, crashes in `%LOCALAPPDATA%\arr\Saved\Crashes`. Bridge files: `%APPDATA%\RROxBridge` (`world.json`, `world_tracks.json`, `inbox.jsonl`, `events.jsonl`). Do not delete `inbox.jsonl`.

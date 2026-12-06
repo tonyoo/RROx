@@ -25,3 +25,18 @@ Phase 3 — map. The game can stay running. Do not use map.bat to start the game
 17. Turn on Teleport and click the map. You move. The game adds 500 to Z.
 18. An industry or crane popup does not send a command.
 19. Close the map page. The game keeps running.
+
+Phase 3 features — Ctrl+F5 the page; items 22-25 need the game restarted onto the current RRWorld build.
+
+20. Switches: with Settings > Switch routes on, each switch shows its legs and the set route. Flip one in the game; the marked leg follows. Click where two switches overlap; a Choose list opens and each row opens the right switch.
+21. Brake tint: apply a loco's brake. The loco and cars turn red by brake percent. Release it and the tint fades. Settings > Brake tint off removes the tint. Custom, game and dots icons all still draw.
+22. Supplies: click a steam loco. Sand, Boiler water, Firebox fuel (Coal or Firewood), Tender water and Tender fuel show amount / max (percent) and match the game's gauges. A level under 15% is red. A tank engine shows no tender rows. A tender car shows its own water and fuel. Nothing missing breaks the popup.
+23. Map name: pencil, type a name, Save. The title, the Choose list and the hover tooltip show it with the game name small. Restart map.bat; the name is still there. "Use game name" removes it. 41 characters cannot be saved.
+24. In-game rename as host: pencil, tick "Also rename in game (host only)", type a name (and a number if wanted), Save. The popup shows "In game: renamed ...". The name on the car in the game and in the next world.json changes, and the map-side override goes away. Save the game, restart, load: the new name is still there.
+25. Rename refusals: joined as a client, the rename box is greyed out (and a sent rename_frame acks "not host"). A frame id from an older load acks "frame not found". The game keeps running.
+26. kill_map.bat with the map running prints the killed pid and "Port 4732 is now free". Run again: "no map server running". map.bat restarts the map in one click.
+
+Phase 4 — docs.
+
+27. On a backup copy of mods.txt, follow INSTALL.md from "Install RRWorld" in one sitting. RRWorld.log shows the ready lines and world.json updates.
+28. Set RRWorld : 0, restart: no RRWorld.log lines and no world.json updates; RRAutoSave's line is unchanged. Set it back to 1.

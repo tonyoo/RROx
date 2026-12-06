@@ -6,20 +6,23 @@ This replaces the old RROx injector. The old Electron app, DLL, and plugins stay
 
 ## Status
 
-Phase 3 map is `RRMap`. Run `RRMap\map.bat`. It serves http://127.0.0.1:4732/ and reads `%APPDATA%\RROxBridge`. A snapshot older than 8 seconds shows "Waiting for world.json". The ground image follows the level: Pine Valley uses the old bg6 tiles, Lake Valley uses bg11. Aurora Falls has no image in that pack, so Auto draws the live tracks on a plain background. The Ground menu can still force Pine Valley or Lake Valley. Switch, locomotive, and teleport clicks append inbox lines. Crane and chute popups do not send commands. Closing the page leaves the game alone. Checks are in `TEST_CHECKLIST.txt`.
+Phase 4 (docs and hardening) is done. **Install, everyday use, turning RRWorld or RRAutoSave on and off, the map settings, renaming and troubleshooting are in `INSTALL.md`.** Restart the game every 1-2 hours, and save by hand while RRAutoSave is off.
+
+The map is `RRMap`. Run `RRMap\map.bat`. It serves http://127.0.0.1:4732/ and reads `%APPDATA%\RROxBridge`. A snapshot older than 8 seconds shows "Waiting for world.json". Ground Auto draws the game's own map image for the loaded level (Aurora Falls, Mesa Plains, Pine Valley, Lake Valley). The old Pine Valley and Lake Valley tiles are manual Ground options. Switch, locomotive, teleport and in-game rename clicks append inbox lines (host only). `RRMap\kill_map.bat` stops the map server; `map.bat` calls it first, so running `map.bat` again restarts it. Crane and chute popups do not send commands. Closing the page leaves the game alone. Checks are in `TEST_CHECKLIST.txt`.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
 | `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
+| `INSTALL.md` | Install, use, on/off switches, troubleshooting. |
 | `HANDOFF.md` | Notes for the next session. Read this before editing. |
 | `PLAN.txt` | The build plan (6 Dec 2026). |
 | `PHASE0.md` | Class inventory and the go / no-go. |
 | `RRWorld` | World exporter and host commands. |
-| `RRMap` | Local map. `map.bat` serves it on 127.0.0.1:4732. |
+| `RRMap` | Local map. `map.bat` serves it on 127.0.0.1:4732; `kill_map.bat` stops it. |
 | `schemas/world.example.json` | Shape of `world.json`. |
 | `TEST_CHECKLIST.txt` | What to check after a restart. |
 | `Archived-version` | Local git branch. Look here. Do not commit to it. |
 
-Game install: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are. RRWorld is the only added mod.
+Game install: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 stays as it is. RRWorld is the only added mod. RRAutoSave is turned off in `mods.txt` (`RRAutoSave : 0`) since 6 Dec 2026; `INSTALL.md` says how to turn it back on.
