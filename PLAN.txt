@@ -1,0 +1,770 @@
+RAILROADS ONLINE — UE4SS BUILD PLAN
+Map, world reading, switch / engine / crane control, and teleport
+via UE4SS Lua + an external map app, using the Fast Link IPC design
+====================================================================================================
+
+Status:     PLAN ONLY. Nothing on Anthony's PC was changed to write this,
+            and nothing was pushed.
+Written:    6 Dec 2026, America/Toronto (ET)
+For:        Anthony Nelson
+Decision:   Rebuild RROx's key features as a UE4SS build, not by updating
+            the archived RROx injector (tonyoo/RROx fork of tom-90/RROx).
+Scope:      Map, world reading, switch / engine / crane control, teleport.
+            RRAutoSave already covers autosave. Multiplayer web sharing and
+            the gamepad plugin are out of scope until Anthony says otherwise
+            (see Open questions).
+
+----------------------------------------------------------------------------------------------------
+0. SHORT VERSION
+----------------------------------------------------------------------------------------------------
+
+Railroads Online already has UE4SS v4.0.0 running and the RRAutoSave Lua mod working. The game's own
+autosave does nothing. The right way to get the old RROx map and controls back is not to revive
+RROx's DLL injector. It is to read and command the game from Lua (by class and function name), and
+talk to an external map app — preferably the existing RROx React map — over a small, robust IPC
+layer.
+
+That IPC is the Fast Link design, written 1 Dec 2026 for Out of Ore's ServerAdmin panel (NB-30).
+Anthony's name for it is Fast Link. It is not a separate Out of Ore gameplay feature and was never a
+repo by that name. The design is:
+
+  1. At the game edge (UE4SS Lua): hardened file protocol v2. The mod never
+     listens on the network and never does a blocking pipe/socket read on the
+     game thread.
+  2. A localhost TCP hub (JSON lines, token auth) in a sidecar process, once
+     more than one client or push updates are needed. Clients fall back to
+     files if the hub is down.
+  3. Optional later: a write-only named pipe or a small C++ UE4SS socket mod,
+     only if live train positions need lower latency than files. This is more
+     realistic here than it was on Out of Ore, because Railroads Online is
+     already on UE4SS 4.0.0 / Lua 5.4.7.
+
+Work in phases: dump and diff the live Kinetic classes, build a Lua world exporter and command
+inbox, hook the RROx map to the files, then add the hub if needed. Roughly 8-14 working days to a
+usable map-plus-controls, not counting optional polish, new Kinetic art, or a pipe/socket spike.
+
+----------------------------------------------------------------------------------------------------
+1. CURRENT STATE (CONFIRMED unless marked otherwise)
+----------------------------------------------------------------------------------------------------
+
+1.1 Game install  (read-only inspection of machine 43a89ea9-... on 6 Dec 2026)
+
+  Path:     E:\SteamLibrary\steamapps\common\Railroads Online
+  Steam:    app 1696810, build 27087464
+            Kinetic Update Patch 2 (released 2 Dec 2026).
+            Exe updated ~6:49 AM ET that day.
+  Engine:   Unreal Engine 5.3.2 (from crash logs: 5.3.2-0+UE5).
+  Exe:      arr\Binaries\Win64\arr-Win64-Shipping.exe
+  Project:  arr (American Railroads). No Easy Anti-Cheat.
+  Video:    D3D11, SM5, 2560x1440, windowed, VSync on, high/epic quality.
+            Derailments on. PhysicsDifficulty 0.5.
+  Hardware: Windows 11 Home 23H2 (build 22631.6199), i7-10700K, 16 GB RAM,
+            RTX 2070 SUPER, NVIDIA driver 610.88 (July 2026). Latest Game
+            Ready as of 6 Dec 2026 is 621.47 (1 Dec 2026).
+            Displays: MSI MAG321CQR 2560x1440 plus a portrait 1080x1920,
+            Extended topology. A Virtual Desktop Monitor adapter is present
+            with Status: Error.
+
+1.2 Saves
+
+  Folder:   %LOCALAPPDATA%\arr\Saved\SaveGames\<slotname>.sav
+            GVAS, class /Script/arr.ARRSaveGame. Slot name = file name.
+  Backup:   C:\Users\thema\AppData\Local\arr\Saved\SaveGames_backup_20261206_083446
+            (13 files, taken 6 Dec 2026 8:34 AM ET, before UE4SS was installed).
+  Built-in autosave: present in Settings since the Weather & Sky update
+            (OFF / 5 / 10 / 15 / 30 / 60 min) but Anthony reports it writes
+            no world .sav files. Only settings.sav was updating. Treat the
+            built-in autosave as broken or inert on this build.
+
+1.3 UE4SS and RRAutoSave  (installed 6 Dec 2026 ~8:35 AM ET, approved)
+
+  Layout:   arr\Binaries\Win64\dwmapi.dll
+            arr\Binaries\Win64\ue4ss\   (UE4SS v4.0.0 zDEV)
+  Mods:     ue4ss\Mods\mods.txt enables only RRAutoSave + Keybinds.
+  Attach:   CONFIRMED working. UE4SS.log on first launch:
+              UE4SS - v4.0.0 - Git SHA #30afe5ff
+              Found EngineVersion: 5.3, BuildConfiguration: Shipping
+              Found GUObjectArray, FName::ToString, ProcessEvent,
+              GameEngineTick, LoadMap hooks.
+  RRAutoSave: ue4ss\Mods\RRAutoSave\Scripts\main.lua
+              Default 10 min, slots RRAuto1..3, F8 = save now, F9 = report,
+              90 s grace after world load. All calls pcall-wrapped.
+              Anthony reported it works well. On 6 Dec it logged 17
+              successful saves, 0 failures, last save RRAuto3 at 11:07:23 AM
+              ET in World /Game/Levels/AuroraFalls.AuroraFalls, then a
+              game crash at 11:15:48 (not during a save; see section 3).
+  Logs:     ...\Win64\ue4ss\UE4SS.log
+            ...\Win64\ue4ss\Mods\RRAutoSave\RRAutoSave.log
+  Uninstall UE4SS: delete dwmapi.dll and the ue4ss folder from Win64.
+
+1.4 Confirmed game classes and functions  (from a live UE4SS report, 6 Dec)
+
+  Game mode class chain:
+    BlueprintGeneratedClass /Game/Blueprints/GameMode/BP_arrGameMode.BP_arrGameMode_C
+    Class /Script/arr.ARRGameModeBase
+    Class /Script/Engine.GameModeBase
+  Live instance example:
+    BP_arrGameMode_C /Game/Levels/AuroraFalls.AuroraFalls:PersistentLevel.BP_arrGameMode_C_<id>
+  Functions on ARRGameModeBase (CONFIRMED present):
+    SaveGame                    — used by RRAutoSave; takes a slot name string
+    AutoSaveGame                — exists; parameters UNVERIFIED; do not call
+                                  by default (RROx disabled it after crashes
+                                  on a beta branch)
+    TriggerSavedGameEvent
+    SavePlayerPermissions
+    SpawnIndustry_OldSaves
+  StaticFindObject paths also resolved:
+    /Script/arr.arrGameModeBase
+    /Script/arr.arrGameModeBase:SaveGame
+    /Script/arr.arrGameModeBase:AutoSaveGame
+  World example: World /Game/Levels/AuroraFalls.AuroraFalls
+
+1.5 RROx-era functions we expect to reuse  (UNVERIFIED on Kinetic Patch 2)
+
+These names come from the RROx world plugin TypeScript structs (last updated Dec 2023,
+plugins/world/src/controller/structs/beta-UE5 and main-UE4). They must be confirmed or replaced in
+Phase 0 by a live dump. Do not ship commands that call a missing function.
+
+  Class arr.Framecar  (Aframecar)  — locomotives and cars
+    Properties (examples): FrameType, FrameNumber, framename,
+      CurrentSpeedCms / currentspeedms, maxspeedms,
+      MyRegulator, MyReverser, MyBrake, Mywhistle, plus boiler,
+      compressor, tender, freight, coupler references.
+  Class arr.SCharacter
+    ServerSwitchUp(ASwitch) / ServerSwitchDown(ASwitch)
+    ServerSetSplineTrackSwitch(ASplineTrack, ...)
+    ServerSetRaycastBake(Aairbrake, ...)
+    ServerSetRaycastRegulator(Aregulator, ...)
+    ServerSetRaycastReverser(Ajohnsonbar, ...)
+    ServerSetRaycastWhistle(Awhistle, ...)
+    ServerSetRaycastHandvalve(Ahandvalve, ...)
+    ServerUseCrane(Acrane)
+    ServerUseChute(Achute, ...)
+    ChangePlayerXP / ChangePlayerMoney
+  Engine.Actor
+    K2_SetActorLocation / K2_GetActorLocation
+    K2_SetActorRotation / K2_GetActorRotation
+    K2_SetActorLocationAndRotation
+  Also expected, UNVERIFIED after Kinetic's movement rewrite:
+    SplineTrack / SplineActor, Switch, turntable, industry, storage,
+    watertower, sandhouse, crane, chute, boiler, compressor, coupler,
+    freight / efreighttype, arrGameStateBase.
+
+1.6 Related trees (local copies on the box, for reference)
+
+  /workspace/RROx                  clone of https://github.com/tonyoo/RROx
+                                   (fork of archived tom-90/RROx, last
+                                   release v2.3.0, 19 Dec 2023)
+  /workspace/railroads-autosave    RRAutoSave draft + README
+  Out of Ore Fast Link sources:
+    Plan: NB-30, 1 Dec 2026, against tonyoo/out-of-ore-server-panel
+          prototype @ d34945f (v0.9.18). PLAN at the time; by 4 Dec
+          file protocol v2 is live in ServerAdmin (comments say
+          v0.9.26; state.json has ipc.proto = 2).
+    Game: E:\...\OutofOre\...\ue4ss\Mods\ServerAdmin\Scripts\sa_ipc.lua
+    Data: %APPDATA%\OOServerAdmin\
+    Out of Ore is still on UE4SS 3.0.1. Do not copy sa_ipc.lua wholesale;
+    lift the protocol ideas into a smaller RRO module.
+
+----------------------------------------------------------------------------------------------------
+2. WHY NOT UPDATE RROX AS-IS
+----------------------------------------------------------------------------------------------------
+
+RROx is an Electron 18 desktop app that injects a C++ DLL into arr-Win64-Shipping.exe and talks over
+a named pipe. The DLL finds FUObjectArray and FNamePool with two AOB signatures, then uses UE
+reflection. Game bindings are TypeScript structs looked up by name (about 190 files). Those
+signatures still match the current exe (CONFIRMED by a read-only scan: the FUObjectArray pattern
+hits 237 sites, all one address, agreeing with UE4SS; the UE 5.3 FNamePool pattern hits 3 sites, all
+one address). The injector core would probably still attach.
+
+The problems are everything above that core:
+
+  * Three years of game changes are missing, including the Kinetic movement
+    and spline rewrite. The world/map plugins would need a serious update.
+  * The plugin registry https://rrox-registry.tom90.nl timed out from both
+    the box and Anthony's PC. A fresh RROx install would likely have no
+    world or map plugins unless they are loaded as local dev plugins.
+  * Toolchain is stale: Electron 18, Node 16 types, yarn 1, native modules
+    iohook / ffi-napi / ref-napi, plus patch-package patches. His PC has
+    Node 24 and VS 2022, not Node 16 or yarn.
+  * Extra DLL injection on a game that already crashes after long sessions
+    would make crashes harder to diagnose and would worry antivirus.
+  * The original repo is archived (Feb 2024). Every future game patch would
+    again mean rebuilding the DLL and app. History shows Tom updated RROx
+    after almost every game drop in 2023.
+
+Effort to get RROx working as-is was estimated at 4-7 days to first map, then ongoing break-fix. A
+UE4SS Lua exporter plus the existing React map is similar up front and much cheaper per game patch
+(usually a one-line name fix). UE4SS is already attached. That is why this plan follows the UE4SS
+route.
+
+----------------------------------------------------------------------------------------------------
+3. CRASH FINDINGS AND WHAT THEY MEAN FOR THIS DESIGN
+----------------------------------------------------------------------------------------------------
+
+Four saved dumps, all the same family: GameThread EXCEPTION_ACCESS_VIOLATION in arr-
+Win64-Shipping.exe during the engine tick, after long sessions (2.6 to 6.1 hours). Times ET:
+
+  Mon Nov 30,  2:45 AM   3.4 h session, multiplayer (NumClients=2),
+                         before Patch 2 and before UE4SS
+  Tue Dec  1,  1:58 AM   6.1 h, solo/host, before Patch 2 / UE4SS
+  Wed Dec  2,  3:02 AM   5.0 h, solo/host, still before Patch 2
+                         (exe updated later that morning)
+  Sat Dec  6, 11:15 AM   2.6 h, after Patch 2 and UE4SS. Same game
+                         frames; UE4SS.dll appears mid-stack only
+                         because HookEngineTick is on, not at the
+                         crash site. Last autosave was 8 minutes earlier.
+
+Likely cause: a game bug (stale pointer / use-after-free) after long play. Windows logged
+RADAR_PRE_LEAK_64 for the game on 29 Nov. 16 GB RAM is tight for UE5 at 1440p high. Memory fields in
+the dumps were zero, so RSS at crash is unknown. Not a GPU TDR. No arr.log exists (shipping build).
+Unreal's handler swallows the crash, so there are no Windows Event 1000 records.
+
+Known Kinetic patches fixed some multiplayer fatal errors (client leave, client cars on large
+saves). Players still report logout crashes after Patch 2. This long-session GameThread signature
+was not matched to a public bug thread.
+
+  Design rules this forces:
+
+  * Do not add another injector (no RROx DLL) on top of UE4SS.
+  * Keep all Lua UObject work on the game thread via ExecuteInGameThread,
+    pcall-wrapped, same as RRAutoSave.
+  * Never do a blocking pipe or socket read (or a full-buffer write) from
+    the game thread. That is why Fast Link keeps the game edge on files.
+  * World export should be cheap: cap work per tick, refresh tracks slower
+    than rolling stock, skip export in the main menu and during the load
+    grace period.
+  * Keep RRAutoSave. A crash after hours is why rolling backups matter.
+    Recommend a full game restart every 1-2 hours until the game is fixed.
+  * Optional A/B later: one long session with UE4SS removed, only if we
+    need to re-prove the crash is independent of this build. Existing
+    dumps already show the same crash without UE4SS.
+
+----------------------------------------------------------------------------------------------------
+4. ARCHITECTURE
+----------------------------------------------------------------------------------------------------
+
+  Goals: read the live world, show it on a map, let the host flip switches,
+  set engine controls, run cranes, and teleport. Host / listen-server only
+  for commands (the GameMode and authority live on the host).
+
+  v1 (files only) — ship this first:
+
+      Game (arr-Win64-Shipping)
+        + UE4SS v4.0.0
+          + RRAutoSave          (already shipping; leave it alone)
+          + RRWorld  (new)      reads actors, writes world.json
+                               reads inbox, runs commands, writes acks
+                 |  files in %APPDATA%\RROxBridge\
+                 v
+          RRMap  (external app, Node or similar)
+            - tails / polls world.json
+            - appends commands to inbox
+            - hosts or embeds the RROx React map UI
+
+  v2 (add the Fast Link hub when needed):
+
+      Game + UE4SS + RRWorld + RRAutoSave
+          |  still only files (inbox, world, events)
+          v
+      Hub sidecar  (Python or Node, 127.0.0.1:<port>, token auth)
+          - sole writer of inbox
+          - tails world / events, pushes to subscribers
+          |  JSON lines
+          +-- RRMap (React map)
+          +-- future CLI / second client
+          +-- (optional later) a local web view via Tailscale
+          fallback: if the hub is down, RRMap uses files directly
+
+  v3 (optional, only if files are too slow for live positions):
+
+      RRWorld may also write-only to a named pipe or a tiny C++ UE4SS
+      mod may host a localhost WebSocket. Game-to-hub push only. Hub
+      to game stays on the file inbox. Off by default.
+
+The Lua mod never binds a port. Auth tokens never go in world.json, logs, or command lines. The hub
+binds 127.0.0.1 only.
+
+----------------------------------------------------------------------------------------------------
+5. FILE AND FOLDER LAYOUT
+----------------------------------------------------------------------------------------------------
+
+5.1 On Anthony's PC (install later; not done in this plan)
+
+  E:\SteamLibrary\steamapps\common\Railroads Online\arr\Binaries\Win64\
+    dwmapi.dll
+    ue4ss\
+      UE4SS.dll
+      UE4SS-settings.ini
+      UE4SS.log
+      Mods\
+        mods.txt                 # RRAutoSave : 1, RRWorld : 1, Keybinds : 1
+        RRAutoSave\              # already there
+          Scripts\main.lua
+          enabled.txt
+        RRWorld\                 # NEW
+          enabled.txt
+          Scripts\
+            main.lua             # tick, hooks, wiring
+            config.lua           # intervals, paths, feature flags
+            ipc.lua              # protocol v2 (files)
+            export.lua           # world snapshot
+            commands.lua         # command handlers
+            util.lua
+
+  %APPDATA%\RROxBridge\          # IPC data dir (create on first run)
+    world.json                   # atomic snapshot (mod writes)
+    world.json.tmp               # rename target
+    inbox.jsonl                  # commands to the game (hub or map writes)
+    events.jsonl                 # acks / results (mod appends)
+    ipc_seq.json                 # persisted command id counter (sidecar)
+    hub.json                     # {port, pid, hub_id, started}  no secret
+    hub.token                    # 32-byte token, user-only ACL, never logged
+    RRWorld.log                  # optional extra log
+
+  Map app (suggested, exact path later):
+    a folder next to the repo or under %LOCALAPPDATA%\RRMap\
+    containing a small Node host plus the reused RROx map plugin
+    (plugins/map from tonyoo/RROx), pointed at the bridge instead of
+    the old DLL query API.
+
+  Saves stay where they are:
+    %LOCALAPPDATA%\arr\Saved\SaveGames\
+    Backup already taken (see 1.2). Take a fresh copy before Phase 2+
+    if many saves have happened since 6 Dec 8:34 AM.
+
+5.2 On the box, for development
+
+  /workspace/railroads-plan/plan.txt     this document
+  /workspace/railroads-autosave/         existing autosave draft
+  /workspace/RROx/                       reference + map UI source
+  /workspace/railroads-ue4ss/            (create when coding starts)
+    RRWorld/                             Lua mod source of truth
+    rrmap/                               map host + adapted React UI
+    hub/                                 optional sidecar
+    schemas/                             example JSON
+    TEST_CHECKLIST.txt
+
+----------------------------------------------------------------------------------------------------
+6. PROTOCOL SPEC (Fast Link file protocol v2, adapted for the map)
+----------------------------------------------------------------------------------------------------
+
+All JSON is UTF-8. The Lua mod is the only writer of world.json and events.jsonl. The hub, if
+running, is the only writer of inbox.jsonl; without a hub, the map app writes inbox.jsonl under an
+exclusive lock (Windows: a .lock file with O_EXCL, or equivalent).
+
+6.1 world.json  (mod -> clients)
+
+  Written with temp file + os.replace / rename (atomic). Include a trailer
+  so readers can reject a torn write: "complete": true and "bytes" or a
+  simple crc/length. Readers retry a few times if complete is missing.
+
+  Top-level fields:
+
+    proto          2
+    boot_id        random string, new each time the mod loads
+    seq            monotonic snapshot number, starts at 1 per boot
+    t              unix time (seconds) when the snapshot was built
+    complete       true when the file is finished
+    in_menu        true if no live game mode / world is a skip map
+    world          full world name, e.g. World /Game/Levels/AuroraFalls.AuroraFalls
+    level          short map name if known
+    host           true if this process looks like the host / listen server
+    features       which command kinds the live dump actually found
+                   (switches, engines, cranes, teleport, save)
+    players[]      id, name, steam or unique id if available, x,y,z, yaw,
+                   money/xp only if we decide to export them
+    frames[]       rolling stock / locomotives:
+                     id, name, number, type, x,y,z, yaw,
+                     speed, max_speed,
+                     regulator, reverser, brake, whistle, handvalve,
+                     boiler/compressor snapshot if cheap,
+                     freight type and amount if present
+    switches[]     id, x,y,z, state (and spline id if we have it)
+    tracks[]       or a side file world_tracks.json, refreshed slower:
+                     id, type, points[], connections[]
+                     (schema UNVERIFIED until Phase 0 sees Kinetic splines)
+    industries[]   id, type, name, x,y,z, storages[], cranes[]
+    facilities[]   water towers, sandhouses, coaling, etc.
+    turntables[]   if present
+    ipc            { proto, boot_id, last_seen_id, last_done_id, event_seq }
+
+  Refresh guidance (tunable in config.lua):
+
+    frames, players, switches, controls   2-10 Hz if cheap, else 1-2 Hz
+    industries / storage                  1 Hz or slower
+    tracks / turntables                   on change or every 10-30 s
+    skip entirely in menu and for grace_seconds after LoadMap
+
+  Keep each tick's work capped. If a full track dump is large, write it
+  to world_tracks.json so world.json stays small for the live layer.
+
+6.2 inbox.jsonl  (clients -> mod)
+
+  Append-only, one UTF-8 JSON object per line, max 4 KB per line.
+  Fields:
+
+    v         1
+    id        integer, strictly increasing, from ipc_seq.json (never
+              reset on launch; the mod accepts id > last_seen_id)
+    ts        unix time
+    cmd       string (see 6.4)
+    args      object
+    client    optional, e.g. "map"
+
+  The mod checks file size/mtime every tick (~10 Hz) and only re-reads
+  on change, with a 1 Hz full read as a safety net. On first poll after
+  load, ignore only commands with id <= last_done_id from the previous
+  run, or ts older than 120 s. Do not ignore the whole inbox.
+
+  Rotate or truncate inbox when it grows past a cap (e.g. 1 MB), after
+  the last_done_id has passed those lines.
+
+6.3 events.jsonl  (mod -> clients)
+
+  Append one line per event. Rotate like Out of Ore chat (size cap).
+  Fields:
+
+    seq       monotonic event number (also stored in state/ipc)
+    boot_id
+    t
+    type      "ack" | "log" | "error" | "world_changed"
+    id        command id, for acks
+    cmd
+    ok        boolean, for acks
+    msg       short string
+
+  An ack means the command was attempted. ok=false if the function was
+  missing, the object was gone, or the call was pcall-caught. Clients
+  match acks by (boot_id, id, cmd).
+
+6.4 Command list  (v1; each is a no-op with a clear error if unverified
+    names fail the Phase 0 dump)
+
+    ping                no args; ack only, for latency checks
+    save                { slot: "RRAutoManual" }  or omit to use next
+                        RRAutoSave-style slot. Calls SaveGame. Do not
+                        call AutoSaveGame unless Phase 0 proves it is safe.
+    switch              { id: <switch or spline id>, state: 0|1 }
+                        Prefers SCharacter:ServerSetSplineTrackSwitch or
+                        ServerSwitchUp/Down, whichever exists.
+    engine_control      { id: <framecar id>, control: "regulator"|
+                        "reverser"|"brake"|"whistle"|"handvalve",
+                        value: number }
+    crane               { id: <crane or industry id>, action: "use"|... }
+    chute               { id, ... }  if ServerUseChute exists
+    teleport            { x, y, z } or { to: "frame"|"industry"|..., id }
+                        Uses K2_SetActorLocation on the local pawn /
+                        character. Apply a Z offset like RROx (+500 then
+                        fall) until a height check is ported. Host only.
+    teleport_car        { id, x, y, z }  rolling-stock reset; dangerous,
+                        off unless features.teleport_car is on. RROx
+                        warned about physics on large saves.
+    cheat_money         { player, delta }   off by default (config flag)
+    cheat_xp            { player, delta }   off by default
+
+  All commands run on the game thread, pcall-wrapped, host only.
+  Args stay small (well under 512 bytes of actionable data) so a bad
+  line cannot stall the tick.
+
+6.5 Hub protocol  (Phase 5; JSON lines on 127.0.0.1, max 64 KB/line)
+
+  Copied from Fast Link section 2.6, shortened:
+
+    hello     client -> hub   {t, v, client, client_id, pid}
+    auth      HMAC-SHA256(token, nonce || client_id); token lives in
+              hub.token with a user-only ACL; never logged
+    req       {t:"req", id, op:"cmd"|"state"|"events"|"tail"|"sub"|
+              "unsub"|"ping", cmd, args}
+    res       {t:"res", id, ok, msg, ...}
+    ev        {t:"ev", seq, topic:"world"|"events", data}
+    ack / ping / pong
+    Idempotent (client_id, id) for 2 minutes. Slow clients are dropped.
+    Bind 127.0.0.1 only. Reject non-loopback peers.
+    ipc.mode = auto | files | hub. Default for the first hub release:
+    files (panic switch). Then auto once stable.
+
+----------------------------------------------------------------------------------------------------
+7. PHASED MILESTONES
+----------------------------------------------------------------------------------------------------
+
+Effort is for someone already comfortable with Lua and the RROx map
+code, in working days. Phases ship on their own.
+
+Phase 0 — Live dump and diff          0.5-1 day     GATE for everything
+  Tasks:
+    * In a loaded Aurora Falls (or his usual world), use the UE4SS GUI
+      (zDEV is already installed) to dump objects / CXX headers / Lua
+      types. Also keep the F9 RRAutoSave report.
+    * Diff arr.* and the locomotive / spline / switch / industry /
+      character classes against /workspace/RROx/plugins/world/src/
+      controller/structs/beta-UE5.
+    * Write a short inventory: confirmed names, renamed, missing, new
+      Kinetic types. Especially: Framecar, SCharacter command functions,
+      SplineTrack after the movement rewrite, air-brake / compressor.
+    * Decide track export shape from real data, not from 2023 structs.
+  Acceptance:
+    * A written inventory checked into /workspace/railroads-ue4ss/
+      (or attached here) listing each planned command and whether its
+      function exists.
+    * Go / no-go on engine control and track drawing for v1.
+  Unverified until this phase: every RROx function in section 1.5, and
+  how much Kinetic changed the spline model.
+
+Phase 1 — RRWorld exporter            2-3 days
+  Tasks:
+    * New Lua mod RRWorld, same install style as RRAutoSave.
+    * Find game mode / world the same way RRAutoSave does (FindAllOf
+      arrGameModeBase and subclasses, skip Default__ / SKEL_ / REINST_).
+    * Export players, frames, switches, industries, facilities.
+    * Track dump in a slower file if needed.
+    * Protocol v2 writer: atomic world.json, boot_id, seq, complete flag,
+      ipc block, menu/grace skipping, pcall, ExecuteInGameThread,
+      LoadMap hook to reset grace / boot-sensitive state.
+    * Config at the top of config.lua: intervals, paths, verbose.
+  Acceptance:
+    * Load a world, wait out the grace period, see world.json update
+      with complete=true and a non-empty frames[] or players[].
+    * In the main menu, in_menu=true and no stale world overwrite.
+    * No UE4SS errors; game remains playable. A torn-write test
+      (reader during replace) never yields a half JSON object.
+
+Phase 2 — Commands                    1-2 days   (depends on Phase 0)
+  Tasks:
+    * inbox.jsonl reader + events.jsonl acks (ids, last_seen/last_done,
+      120 s stale rule, size/mtime poll).
+    * Implement ping, save, switch, engine_control, crane, teleport
+      for every function Phase 0 confirmed. Leave the rest as explicit
+      "not available" acks.
+    * Host-only guard. Feature flags for cheats and teleport_car.
+    * A tiny CLI or script to inject one inbox line for testing,
+      before the map UI exists.
+  Acceptance:
+    * ping ack in under 0.5 s while in-world.
+    * save creates/updates a .sav and the file is loadable in-game
+      (same as F8 / RRAutoSave).
+    * One confirmed switch flip is visible in-game and in the next
+      world.json.
+    * One teleport lands the host in the right place (or a documented
+      near-miss with the Z-offset).
+    * Engine control: at least throttle or brake on one locomotive,
+      if Phase 0 found the functions. If not, the command returns a
+      clear error and v1 ships without it.
+    * A missing object or typo does not crash the game.
+
+Phase 3 — Map app hookup              3-5 days
+  Tasks:
+    * Stand up a small host (Node is the natural fit for the RROx
+      React map). Read world.json (and world_tracks.json). Write
+      inbox.jsonl under a lock.
+    * Adapt plugins/map (and the bits of the world plugin it expects)
+      to consume this snapshot instead of the old DLL Query API.
+    * Draw tracks, frames, switches, industries, players on his usual
+      map (start with Aurora Falls art already in RROx; add missing
+      Kinetic types as unknowns or placeholders).
+    * Wire map clicks: flip switch, open engine controls, teleport
+      here, industry/crane popups — only for commands that passed
+      Phase 2.
+    * Unknown rolling stock or industries must not crash the UI
+      (RROx already burned this once in 2023).
+  Acceptance:
+    * Map shows his loaded world, updates while a train moves,
+      switch click flips in-game, teleport from the map works,
+      engine popup works if Phase 2 did.
+    * Closing the map app does not affect the game. Starting the map
+      before the game shows a clear "waiting for world.json".
+
+Phase 4 — Hardening and docs          0.5-1 day
+  Tasks:
+    * TEST_CHECKLIST, config comments, install notes (UE4SS already
+      present; just copy RRWorld and enable it in mods.txt).
+    * Log paths, how to disable RRWorld without touching RRAutoSave,
+      reminder to restart the game every 1-2 hours.
+  Acceptance:
+    * A clean install from the repo onto a backup of mods.txt works
+      in one sitting.
+
+Phase 5 — Localhost hub               2-4 days   optional for v1
+  Tasks:
+    * Sidecar implementing section 6.5. Sole inbox writer. Push
+      world/events to the map. Token file + hub.json.
+    * Map app uses hubclient with fallback to files. ipc.mode=files
+      as the first default.
+  Acceptance:
+    * Map works through the hub; killing the hub falls back to files
+      within a few seconds; a bad token is rejected; token never
+      appears in logs (canary). ping latency comparable to files or
+      better.
+
+Phase 6 — Optional pipe / socket      2-3 days   only if needed
+  Tasks:
+    * Measure Phase 1-3 latency and hitching on his ~1.1 MB saves /
+      real track count.
+    * If live positions are not good enough, spike write-only named
+      pipe from Lua, or a C++ UE4SS 4 mod with a localhost WebSocket.
+    * Hub-to-game remains the file inbox. Off by default.
+  Acceptance:
+    * A documented before/after. No game-thread blocks. Easy off switch.
+    * If the spike is unsafe, keep files and drop the idea.
+
+Suggested calendar: 0, then 1, then 2, then 3+4 as the first playable
+delivery (about 8-14 days). 5 and 6 only if he wants them.
+
+----------------------------------------------------------------------------------------------------
+8. TESTING PLAN
+----------------------------------------------------------------------------------------------------
+
+  Off-PC (every Lua change):
+    * Syntax check (lupa / Lua 5.4). Fake-UE unit tests for inbox
+      parse, stale-id rules, boot_id matching, torn world.json,
+      id growth across "launches" — same idea as Out of Ore's
+      tools/run_lua_tests.py + fake_ue, but a small local suite.
+
+  On-PC (Anthony launches the game; we do not launch it for him
+  unless he asks):
+    * Start via Steam. UE4SS console appears (O toggles it).
+    * RRAutoSave still saves on F8 and on its timer.
+    * Load a world, wait grace, confirm world.json.
+    * ping, save, switch, teleport, engine_control as in Phase 2.
+    * Load the new save from the in-game menu.
+    * Drive a train and watch the map update.
+    * Leave to menu, reload, confirm boot_id changed and no stale
+      acks apply.
+    * Quit the map app, keep playing; quit the game, map shows idle.
+    * If hub exists: kill hub mid-command, confirm fallback and a
+      clear error, not a hang.
+    * One multiplayer session if he hosts: commands only on the host;
+      a client machine should not run RRWorld unless we later add a
+      read-only mode.
+    * Do not test during the last minutes of a 3+ hour session if we
+      can avoid it; restart first. If a crash happens, collect
+      UE4SS.log, RRWorld / RRAutoSave logs, and the new crash folder
+      under %LOCALAPPDATA%\arr\Saved\Crashes.
+
+----------------------------------------------------------------------------------------------------
+9. RISKS AND MITIGATIONS
+----------------------------------------------------------------------------------------------------
+
+  Kinetic data model vs 2023 structs
+    Risk: trains or tracks are a new system; export or control needs
+    a rewrite, not a rename. Mitigation: Phase 0 gate. Ship a map
+    that shows what we can read; hide buttons for missing commands.
+
+  Long-session game crashes
+    Risk: more Lua work in the tick could hitch or change timing.
+    Mitigation: cap work per tick, cheap inbox check, no blocking
+    IO, keep RRAutoSave, recommend periodic restarts, pcall
+    everything. Do not add a second injector.
+
+  SaveGame / command side effects
+    Risk: a bad teleport or car reset corrupts a world. Mitigation:
+    existing backup plus a fresh one before command testing; default
+    save slots stay RRAuto*; cheats and teleport_car off by default;
+    never call AutoSaveGame unless proven safe.
+
+  Map art and new content
+    Risk: new Kinetic locomotives, freight, industries have no icons.
+    Mitigation: unknown-type placeholders; art can follow in later
+    passes (open-ended, not a v1 blocker).
+
+  Host vs client
+    Risk: running commands as a client does nothing or desyncs.
+    Mitigation: host-only commands; document that only the host
+    needs RRWorld for v1.
+
+  File IPC races
+    Risk: torn reads, lost commands, two writers. Mitigation: the
+    v2 rules already proven on Out of Ore ServerAdmin (atomic write,
+    complete flag, ids, single inbox writer or a lock).
+
+  Sockets/pipes in Lua
+    Risk: blocking the GameThread, or a native DLL crash. Mitigation:
+    not in v1. Phase 6 only, off by default, write-only if Lua, or a
+    carefully tested C++ mod.
+
+  Antivirus / firewall
+    Risk: a later socket mod or even the hub triggers a prompt.
+    Mitigation: hub is loopback only; no listen inside the game for
+    v1-v2.
+
+  RROx map coupling
+    Risk: the React map expects the old Query/struct API and fights
+    a clean snapshot. Mitigation: a thin adapter in the Node host;
+    if adaptation is worse than expected, a simpler first map that
+    still uses their art assets, then revisit the full UI.
+
+  Plugin registry / old RROx auto-update
+    Not used in this plan. We ship our own files.
+
+----------------------------------------------------------------------------------------------------
+10. OPEN QUESTIONS FOR ANTHONY
+----------------------------------------------------------------------------------------------------
+
+  1. Multiplayer sharing: RROx could share a public (view-only) or
+     private (interactive) map URL. v1 of this plan is local-only.
+     Do you want sharing later? That would reuse the hub, not the
+     dead rrox-registry, and would need a clear security model.
+  2. Gamepad plugin: out of scope here (it was not UE-specific).
+     Want it later as a separate app?
+  3. Cheats (money/XP, flying, sprint) and rolling-stock teleport:
+     keep them off unless you ask for them?
+  4. Map app: reuse the full RROx React map (recommended) or a
+     thinner custom UI if adaptation is painful?
+  5. Hub in v1, or files-only until the map feels limited?
+     Recommendation: files first (Phases 0-4), hub when useful.
+  6. Remote access (Tailscale, phone): not required for the map.
+     Say if you want it; do not expose the hub off loopback.
+  7. Phase 0: OK to ask you to load a world and run the UE4SS
+     object / header dump? That is the first concrete step.
+  8. Any must-have map besides Aurora Falls for v1?
+  9. Should RRWorld be allowed in a client process as read-only
+     (see the world, no commands), or host-only entirely?
+ 10. Crash workarounds (driver 621.47, fewer monitors, more
+     frequent restarts) are separate from this build. Want those
+     written up as a short checklist next to this plan?
+
+----------------------------------------------------------------------------------------------------
+11. CONFIRMED VS UNVERIFIED (QUICK INDEX)
+----------------------------------------------------------------------------------------------------
+
+  CONFIRMED
+    Engine 5.3.2, Steam build 27087464 (Kinetic Patch 2).
+    UE4SS v4.0.0 attaches; ProcessEvent and GObjects found.
+    RRAutoSave works; SaveGame(slot) writes loadable .sav files.
+    ARRGameModeBase / BP_arrGameMode_C, AutoSaveGame exists.
+    Aurora Falls world name. Save path and 6 Dec backup path.
+    Built-in autosave not writing world saves for him.
+    Four long-session GameThread crashes, same family, three of
+    them before UE4SS; UE4SS mid-stack on 6 Dec is the tick hook.
+    RROx AOB signatures still present in the current exe.
+    Fast Link design (file v2 + optional hub); file v2 already
+    running in Out of Ore ServerAdmin on this PC.
+
+  UNVERIFIED until Phase 0 or first in-world command tests
+    Framecar / SCharacter / SplineTrack property and function names
+    on Patch 2 after the Kinetic rewrite.
+    Exact switch, brake, crane, chute, teleport call signatures.
+    Whether SaveGame slots always appear in the load menu with
+    thumbnails.
+    Track data size and a safe export rate.
+    Whether Lua string to FString is needed (RRAutoSave has a
+    fallback; SaveGame already works for him).
+    ProcessEvent vtable index inside RROx's own DLL (irrelevant if
+    we stay on UE4SS).
+    Lua named-pipe write or LuaSocket on UE4SS 4.0.0 in this game
+    (Phase 6 spike only).
+
+----------------------------------------------------------------------------------------------------
+12. FIRST ACTION WHEN ANTHONY SAYS GO
+----------------------------------------------------------------------------------------------------
+
+  Do not install more code on the PC until Phase 0 is done.
+  Ask him to launch the game, load a world, and run a UE4SS object
+  / CXX / Lua-types dump (zDEV console is already there). Collect
+  that dump plus a fresh F9 RRAutoSave report. Diff it against the
+  RROx beta-UE5 structs. Then start Phase 1 (RRWorld exporter) on
+  the box, and only copy the mod to his Win64\ue4ss\Mods folder
+  when he is ready to test, with a fresh SaveGames backup if needed.
+
+End of plan.
+

@@ -1,35 +1,20 @@
-## ⚠️ Unsupported ⚠️
+# RailLink
 
-RROx is no longer supported. It may or may not work with the current version of Railroads Online. This GitHub repository exists purely as an archive for RROx's code.
+Live map and controls for Railroads Online, built on the UE4SS already attached to the game.
 
-# How to download
+This replaces the old RROx injector. The old Electron app, DLL, and plugins stay on the `Archived-version` branch for reference. New work happens on `prototype`.
 
-All versions of RROx can be found on the [Releases](https://github.com/tom-90/RROx/releases) page. Download the file with the name `RailroadsOnline.Extended.msi` and run it to install RROx.
+## Status
 
-# Support & Info
+Phase 0. No mod is installed in the game yet. The next step is a live class dump from a loaded world, then a diff against the 2023 structs on `Archived-version`.
 
-For questions about or issues with RROx, please use [the Discord server](https://discord.gg/vPxGPCDFBp).
+## Layout
 
-# Antivirus warning
+| Path | What it is |
+|---|---|
+| `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
+| `PLAN.txt` | The build plan (6 Dec 2026). |
+| `PHASE0.md` | Dump steps and the class inventory. |
+| `Archived-version` | Local git branch. Look here. Do not commit to it. |
 
-RROx needs to inject code into the game to function. However, this is not something regular programs do, and as such, it might get detected by your antivirus.
-
-If necessary, you can add an exception to your antivirus for the following folder: `C:\Program Files\RROx` (This is the default installation directory. It can be changed during the installation).
-
-All of the code is open-source, such that it can be verified by others to make sure it does not contain any malicious code. RROx attaches to the game using [DLL injection](https://wikipedia.org/wiki/DLL_injection). This means that no game files are modified on disk. By closing RROx and restarting the game, the game will run completely unaffected. To start using RROx, click the attach button below.
-
-# How to use
-
-Watch the [demo video](https://www.youtube.com/watch?v=Vvz0CANFxD0) that shows the basic usage of RROx *(This video is outdated as it shows version 1. A new video for version 2 will be available soon)*. In addition, the Info tab gives more a more detailed explanation of how to use it.
-
-# Running RROx locally
-
-If you want to build a version yourself, you can follow the below instructions to get each part to work.
-
-## Run Electron App
-
-From within the root folder, run `yarn install` to install all dependencies.
-Make sure you have NodeJS (tested with v16.13) and yarn installed.
-(Yarn is required because the repository uses yarn workspaces)
-
-Then to start the electron app run `yarn start` from the `packages/electron` directory.
+Game install, left alone until a dump exists: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are.

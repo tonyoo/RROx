@@ -1,6 +1,4 @@
-.vscode
-.vs
-.idea
-node_modules
-.parcel-cache
-yarn-error.log
+Thumbs.db
+Desktop.ini
+phase0/raw/
+node_modules/
