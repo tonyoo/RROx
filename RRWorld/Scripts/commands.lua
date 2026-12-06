@@ -246,6 +246,62 @@ return function(config, util, ipc, export)
         return true, string.format("teleport called, z offset %.0f", offset)
     end
 
+    -- rename_frame: host only (run() checks is_host first). Sets the frame's in-game name and/or number
+    -- through AFramecar:SetName / SetNumber, the setters on the class the world actually spawns (the
+    -- legacy AFrame class with ServerSetName has no live instances). FrameName / FrameNumber are what
+    -- the save writes back as customFrameName / CustomFrameNumber.
+    local RENAME_MAX = 40
+
+    -- Returns cleaned text, or nil when the arg was not given, or nil plus an error.
+    local function clean_label(v)
+        if v == nil then return nil end
+        if type(v) ~= "string" and type(v) ~= "number" then return nil, "is not text" end
+        local s = (tostring(v):gsub("%c", ""))
+        s = s:match("^%s*(.-)%s*$") or ""
+        local n = #s
+        if utf8 and utf8.len then n = utf8.len(s) end
+        if n == nil then return nil, "is not valid UTF-8" end
+        if n > RENAME_MAX then return nil, "is too long (max " .. RENAME_MAX .. ")" end
+        return s
+    end
+
+    local function do_rename(args)
+        local name, err_name = clean_label(args.name)
+        if err_name then return false, "name " .. err_name end
+        local number, err_number = clean_label(args.number)
+        if err_number then return false, "number " .. err_number end
+        if name == nil and number == nil then return false, "nothing to rename" end
+        if type(FText) ~= "function" then return false, "FText unavailable in this UE4SS" end
+        local car = find_id(FRAME_CLASSES, args.id)
+        if not car then return false, "frame not found" end
+        local done = {}
+        local function apply(label, field, setter, value)
+            local before = util.read_text(car, field)
+            local ok_text, text = pcall(FText, value)
+            if not ok_text or text == nil then return false, label .. ": FText failed " .. tostring(text) end
+            local ok, err = pcall(function() car[setter](car, text) end)
+            if not ok then return false, label .. ": " .. setter .. " failed " .. tostring(err) end
+            local after = util.read_text(car, field)
+            if after ~= value then
+                return false, label .. ": called " .. setter .. ", " .. field .. " stayed '" .. tostring(after) .. "'"
+            end
+            done[#done + 1] = label .. " '" .. tostring(before) .. "' -> '" .. value .. "'"
+            return true
+        end
+        if name ~= nil then
+            local ok, msg = apply("name", "FrameName", "SetName", name)
+            if not ok then return false, msg end
+        end
+        if number ~= nil then
+            local ok, msg = apply("number", "FrameNumber", "SetNumber", number)
+            if not ok then
+                if #done > 0 then msg = table.concat(done, "; ") .. "; " .. msg end
+                return false, msg
+            end
+        end
+        return true, "renamed " .. table.concat(done, "; ")
+    end
+
     local function run(cmd, args, gm)
         if BLOCKED[cmd] then return false, "not available" end
         if cmd == "ping" then
@@ -258,6 +314,7 @@ return function(config, util, ipc, export)
         if cmd == "switch" then return do_switch(args) end
         if cmd == "engine_control" then return do_engine(args) end
         if cmd == "teleport" then return do_teleport(args) end
+        if cmd == "rename_frame" then return do_rename(args) end
         return false, "unknown command"
     end
 

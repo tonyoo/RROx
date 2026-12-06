@@ -198,6 +198,19 @@ function buildCommand(body) {
         if (!CONTROLS.has(control) || !Number.isFinite(value)) throw new Error("bad engine control");
         return { cmd: "engine_control", args: { id: hexId(args.id), control: control, value: value } };
     }
+    if (cmd === "rename_frame") {
+        // In-game rename (host only; RRWorld checks is_host). Same text rules as map-side names.
+        const out = { id: hexId(args.id) };
+        ["name", "number"].forEach(function (k) {
+            if (args[k] === undefined || args[k] === null) return;
+            if (typeof args[k] !== "string" && typeof args[k] !== "number") throw new Error("bad " + k);
+            const v = stripControls(args[k]).trim();
+            if (Array.from(v).length > NAME_MAX) throw new Error(k + " too long (max " + NAME_MAX + ")");
+            out[k] = v;
+        });
+        if (out.name === undefined && out.number === undefined) throw new Error("nothing to rename");
+        return { cmd: "rename_frame", args: out };
+    }
     if (cmd === "teleport") {
         const x = Number(args.x);
         const y = Number(args.y);
@@ -355,6 +368,7 @@ const server = http.createServer(async function (req, res) {
             return;
         }
         if (req.method === "POST" && url.pathname === "/api/command") {
+            checkLocalWrite(req);
             const text = await readBody(req);
             let body;
             try { body = JSON.parse(text || "{}"); } catch (e) { throw new Error("bad json"); }

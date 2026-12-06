@@ -423,6 +423,7 @@ return function(config, util, ipc)
             { "chutes", false },
             { "teleport", true },
             { "save", true },
+            { "rename", true },
             { "teleport_car", config.allow_teleport_car and true or false },
         })
     end

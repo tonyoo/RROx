@@ -142,10 +142,14 @@
     }
 
     function saveName(item, text) {
+        return saveNameKey(nameKey(item), text, item);
+    }
+
+    function saveNameKey(key, text, item) {
         return fetch("/api/names", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key: nameKey(item), name: text, game: gameLabel(item), type: item.type || "" }),
+            body: JSON.stringify({ key: key, name: text, game: gameLabel(item), type: (item && item.type) || "" }),
         }).then(function (res) {
             return res.json().then(function (body) {
                 if (!res.ok) throw new Error(body && body.error || "save failed");
@@ -154,6 +158,58 @@
                 dirty = true;
                 draw();
             });
+        });
+    }
+
+    // ---- In-game rename follow-up ---------------------------------------------------
+    // After the game acks rename_frame, wait for a snapshot that shows the new game name/number, then
+    // tidy the map-side override: drop it when the game name now matches, or move it to the frame's new
+    // key (the key includes the game name and number). Any override that equals the game name is dropped.
+    var renameFollows = [];
+    var renameNotes = {};   // frame id -> last in-game rename result, shown in the name block
+    var namesBusy = {};
+
+    function frameById(id) {
+        var w = shownWorld();
+        var list = (w && w.frames) || [];
+        for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+        return null;
+    }
+
+    function tidyNames() {
+        if (namesState !== "ok") return;
+        var w = shownWorld();
+        if (!w || !w.frames) return;
+        var now = Date.now();
+        renameFollows = renameFollows.filter(function (fw) {
+            var f = frameById(fw.id);
+            if (!f) return now < fw.until;
+            var nameOk = fw.name === undefined || gameLabel(f) === fw.name;
+            var numOk = fw.number === undefined || labelOf(f.number) === fw.number;
+            if (!(nameOk && numOk)) return now < fw.until;
+            var rec = names[fw.oldKey];
+            var newKey = nameKey(f);
+            var job = null;
+            if (rec && rec.name && rec.name !== gameLabel(f) && newKey !== fw.oldKey) {
+                job = saveNameKey(newKey, rec.name, f).then(function () { return saveNameKey(fw.oldKey, "", f); });
+            } else if (rec && (rec.name === gameLabel(f) || newKey !== fw.oldKey)) {
+                job = saveNameKey(fw.oldKey, "", f);
+            }
+            var done = function () {
+                if (selection && selection.id === f.id && !panel.contains(document.activeElement)) {
+                    if (selection.kind === "engine") openEngine(f);
+                    else if (selection.kind === "car") openCar(f);
+                }
+            };
+            if (job) job.then(done).catch(function () {}); else done();
+            return false;
+        });
+        w.frames.forEach(function (f) {
+            var key = nameKey(f);
+            var rec = names[key];
+            if (!rec || !rec.name || rec.name !== gameLabel(f) || namesBusy[key]) return;
+            namesBusy[key] = true;
+            saveNameKey(key, "", f).catch(function () {}).then(function () { delete namesBusy[key]; });
         });
     }
 
@@ -1371,6 +1427,12 @@
                 g.textContent = "Game name: " + (gameLabel(item) || "—");
                 wrap.appendChild(g);
             }
+            if (renameNotes[item.id]) {
+                var rn = document.createElement("div");
+                rn.className = "game-name" + (renameNotes[item.id].ok ? "" : " bad");
+                rn.textContent = renameNotes[item.id].text;
+                wrap.appendChild(rn);
+            }
             if (namesState === "off") {
                 var off = document.createElement("div");
                 off.className = "game-name";
@@ -1389,7 +1451,35 @@
             input.placeholder = gameLabel(item) || "Name";
             var msg = document.createElement("div");
             msg.className = "game-name";
-            msg.textContent = "Up to 40 characters. Saved on this PC only; the game keeps its own name.";
+            msg.textContent = "Up to 40 characters. Saved on this PC; tick the box to rename it in the game too.";
+            // In-game rename: host only, needs the RRWorld build that lists features.rename.
+            var gameRow = document.createElement("label");
+            gameRow.className = "check";
+            var gameBox = document.createElement("input");
+            gameBox.type = "checkbox";
+            gameBox.checked = false;
+            var gameCap = document.createElement("span");
+            gameCap.textContent = "Also rename in game (host only)";
+            gameRow.appendChild(gameBox);
+            gameRow.appendChild(gameCap);
+            var numRow = document.createElement("label");
+            numRow.className = "check";
+            var numCap = document.createElement("span");
+            numCap.textContent = "Number in game";
+            var numInput = document.createElement("input");
+            numInput.type = "text";
+            numInput.maxLength = 40;
+            numInput.value = labelOf(item.number);
+            numRow.appendChild(numCap);
+            numRow.appendChild(numInput);
+            numRow.hidden = true;
+            var gameWhy = "";
+            if (!canCommand()) gameWhy = "Only while you host a loaded world.";
+            else if (features().rename !== true) gameWhy = "Restart the game onto the new RRWorld build first.";
+            gameBox.disabled = !!gameWhy;
+            gameRow.title = gameWhy || "Sends rename_frame to RRWorld when you press Save.";
+            if (gameWhy) gameCap.textContent += " - " + gameWhy;
+            gameBox.addEventListener("change", function () { numRow.hidden = !gameBox.checked; });
             var actions = document.createElement("div");
             actions.className = "actions";
             function mk(text, fn) {
@@ -1402,7 +1492,33 @@
             }
             function commit(text) {
                 msg.textContent = "Saving…";
-                saveName(item, text).then(function () { reopen(item); }).catch(function (e) { msg.textContent = "Not saved: " + e.message; });
+                var wantGame = gameBox.checked && !gameBox.disabled;
+                var oldKey = nameKey(item);
+                var clean = String(text == null ? "" : text).trim();
+                var args = { id: item.id };
+                if (wantGame && clean) args.name = clean;   // "Use game name" never blanks the in-game name
+                if (wantGame && numInput.value.trim() !== labelOf(item.number)) args.number = numInput.value.trim();
+                saveName(item, text).then(function () {
+                    if (!wantGame || (args.name === undefined && args.number === undefined)) {
+                        reopen(item);
+                        return;
+                    }
+                    msg.textContent = "Map name saved. Renaming in game…";
+                    return sendCommand("rename_frame", args, {
+                        timeoutMs: 8000,
+                        onAck: function (ev) {
+                            if (ev && ev.ok) {
+                                renameNotes[item.id] = { ok: true, text: "In game: " + (ev.msg || "renamed") };
+                                renameFollows.push({ id: item.id, oldKey: oldKey, name: args.name, number: args.number, until: Date.now() + 15000 });
+                            } else {
+                                renameNotes[item.id] = { ok: false, text: ev ? "Game rename failed: " + (ev.msg || "no reason") : "No answer from the game in 8 s. Is RRWorld running and are you the host?" };
+                            }
+                            if (selection && selection.id === item.id && !panel.contains(document.activeElement)) reopen(frameById(item.id) || item);
+                        },
+                    }).then(function (sent) {
+                        if (sent) reopen(item);
+                    });
+                }).catch(function (e) { msg.textContent = "Not saved: " + e.message; });
             }
             mk("Save", function () { commit(input.value); });
             mk("Use game name", function () { commit(""); });
@@ -1412,6 +1528,8 @@
                 else if (ev.key === "Escape") view();
             });
             box.appendChild(input);
+            box.appendChild(gameRow);
+            box.appendChild(numRow);
             box.appendChild(actions);
             box.appendChild(msg);
             wrap.appendChild(box);
@@ -1439,10 +1557,13 @@
         panelBody.textContent = "";
     }
 
-    async function sendCommand(cmd, args) {
+    // opts.onAck(ev) gets the ack event, or null on timeout. Returns the server reply, or null.
+    async function sendCommand(cmd, args, opts) {
+        opts = opts || {};
         if (!canCommand()) {
             setHint("Commands wait until you are hosting a loaded world.");
-            return;
+            if (opts.onAck) opts.onAck({ ok: false, msg: "not hosting a loaded world" });
+            return null;
         }
         var res = await fetch("/api/command", {
             method: "POST",
@@ -1452,15 +1573,18 @@
         var body = await res.json();
         if (!res.ok) {
             setHint(body.error || "Command was refused.");
-            return;
+            if (opts.onAck) opts.onAck({ ok: false, msg: body.error || "refused by the map server" });
+            return null;
         }
         pending = {
             id: body.id,
             cmd: cmd,
             boot: world && world.boot_id,
-            until: Date.now() + 4000,
+            until: Date.now() + (opts.timeoutMs || 4000),
+            onAck: opts.onAck || null,
         };
         setHint("Sent " + cmd + " id " + body.id + ".");
+        return body;
     }
 
     function slider(parent, name, min, max, step, value, onCommit) {
@@ -1703,6 +1827,7 @@
             applyFollow();
             describeWorld();
             if (selection && selection.id) refreshSelection();
+            try { tidyNames(); } catch (e) {}
             updateOverlay();
             dirty = true;
             draw();
@@ -1777,11 +1902,15 @@
             if (!pending || ev.type !== "ack" || Number(ev.id) !== pending.id) return;
             if (pending.boot && ev.boot_id && ev.boot_id !== pending.boot) return;
             setHint((ev.ok ? "Ok" : "Failed") + ": " + (ev.msg || ev.cmd));
+            var cb = pending.onAck;
             pending = null;
+            if (cb) { try { cb(ev); } catch (e) {} }
         });
         if (pending && Date.now() > pending.until) {
             setHint("No ack yet for " + pending.cmd + ".");
+            var late = pending.onAck;
             pending = null;
+            if (late) { try { late(null); } catch (e) {} }
         }
     }
 

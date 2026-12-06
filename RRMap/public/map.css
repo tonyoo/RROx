@@ -304,3 +304,7 @@ label.color input[type="color"] {
 .icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .name-edit { margin: 6px 0; }
 .name-edit input { width: 100%; background: #243028; color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font: inherit; }
+.name-edit label.check { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.name-edit label.check input[type="text"] { flex: 1; width: auto; }
+.game-name.bad { color: #ff8a64; }
+.name-edit label.check[hidden] { display: none; }
