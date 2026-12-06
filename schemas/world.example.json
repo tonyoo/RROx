@@ -1,0 +1,55 @@
+{
+  "sample": true,
+  "proto": 2,
+  "boot_id": "example",
+  "seq": 1,
+  "t": 1765000000,
+  "in_menu": false,
+  "grace": false,
+  "world": "World /Game/Levels/AuroraFalls.AuroraFalls",
+  "level": "AuroraFalls",
+  "host": true,
+  "features": {
+    "switches": true,
+    "engines": true,
+    "cranes": false,
+    "chutes": false,
+    "teleport": true,
+    "save": true,
+    "teleport_car": false
+  },
+  "players": [
+    {"id": "1", "name": "Conductor", "class": "BP_Player_Conductor_C", "x": 0, "y": 0, "z": 0, "yaw": 0}
+  ],
+  "frames": [
+    {
+      "id": "2",
+      "name": "Shay",
+      "number": "1",
+      "type": "shay",
+      "class": "shay_C",
+      "loco": true,
+      "x": 0, "y": 0, "z": 0, "yaw": 90,
+      "speed": 0,
+      "max_speed": 10,
+      "regulator": 0,
+      "reverser": 0,
+      "brake": 0,
+      "whistle": 0,
+      "handvalve": 0,
+      "boiler": {"pressure": 0, "water": 0, "fuel": 0, "fire": 0},
+      "compressor": {"pressure": 0},
+      "freight_type": null,
+      "freight_amount": null
+    }
+  ],
+  "switches": [
+    {"id": "3", "spline_id": "3", "class": "BP_SplineTrack_914_switch_left_C", "x": 0, "y": 0, "z": 0, "state": 0, "max_state": 1}
+  ],
+  "industries": [],
+  "facilities": [],
+  "turntables": [],
+  "ipc": {"proto": 2, "boot_id": "example", "last_seen_id": 0, "last_done_id": 0, "event_seq": 0},
+  "bytes": "0000000000",
+  "complete": true
+}

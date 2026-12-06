@@ -6,7 +6,7 @@ This replaces the old RROx injector. The old Electron app, DLL, and plugins stay
 
 ## Status
 
-Phase 0 inventory is in `PHASE0.md`. Engine control and track drawing are a go, using the Kinetic names in that file. Crane and chute commands are not. No mod is installed in the game yet.
+Phase 1 exporter is in `RRWorld`. It writes `%APPDATA%\RROxBridge\world.json` and `world_tracks.json`. It does not send commands. Crane and chute commands stay off. The game copy is `ue4ss\Mods\RRWorld`, enabled next to RRAutoSave. Restart the game to load it. Checks are in `TEST_CHECKLIST.txt`.
 
 ## Layout
 
@@ -15,6 +15,9 @@ Phase 0 inventory is in `PHASE0.md`. Engine control and track drawing are a go, 
 | `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
 | `PLAN.txt` | The build plan (6 Dec 2026). |
 | `PHASE0.md` | Class inventory and the go / no-go. |
+| `RRWorld` | Phase 1 Lua exporter. |
+| `schemas/world.example.json` | Shape of `world.json`. |
+| `TEST_CHECKLIST.txt` | What to check after a restart. |
 | `Archived-version` | Local git branch. Look here. Do not commit to it. |
 
-Game install, still untouched: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are.
+Game install: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are. RRWorld is the only added mod.

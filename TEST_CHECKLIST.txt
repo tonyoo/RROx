@@ -1,0 +1,8 @@
+Phase 1 — restart the game, then check these. RRWorld does not send commands.
+
+1. In the main menu, %APPDATA%\RROxBridge\world.json has "in_menu": true and "complete": true. players and frames are empty.
+2. Load Aurora Falls. For about 20 seconds, "grace": true and the actor lists stay empty.
+3. After that, frames is not empty (the Shay and the Porter are in this world) or players has the conductor. seq increases about once a second.
+4. world_tracks.json appears with the spline pieces. switches in world.json are the switch tracks only.
+5. Open a world.json while it is updating. It should parse. "bytes" is 10 digits and matches the file length. "complete" is true.
+6. UE4SS.log has no RRWorld tick error. The game stays playable. RRAutoSave is unchanged.
