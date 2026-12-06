@@ -1,35 +1,55 @@
-# Phase 0 — live dump and diff
+# Phase 0 inventory
 
-Gate for everything else. No RRWorld code and no copy into the game `Mods` folder until this inventory is filled from a real dump.
+Source: UE4SS dump taken 6 Dec 2026, 11:59–12:00, in Aurora Falls, plus the F9 report at 12:01:36. Headers used: `phase0/raw/arr.hpp` and `arr_enums.hpp` (gitignored copies). Compared with `Archived-version` `plugins/world/src/controller/structs/beta-UE5/arr/SCharacter.ts`.
 
-## What you do in the game
+Lua type bindings were not generated. The C++ headers are enough for this gate.
 
-1. Start Railroads Online from Steam and load a world. Aurora Falls unless you want a different map checked first.
-2. Press `O` to open the UE4SS console. Open the Dumpers tab.
-3. Leave "load all assets" off. That option can crash the game and this PC has 16 GB of RAM.
-4. Run these three dumps, in a loaded world:
-   - Object dump (`Ctrl+J`, or the object-dump button). Writes `UE4SS_ObjectDump.txt`.
-   - C++ headers (`Ctrl+H`, or Dump CXX headers).
-   - Generate Lua types.
-5. Press `F9` so RRAutoSave writes its report.
-6. Say when that is done. The dumps land under `arr\Binaries\Win64\` or `arr\Binaries\Win64\ue4ss\`. They get copied into `phase0\raw\` here. That folder stays untracked.
+The F9 report found `ARRGameModeBase:SaveGame` and `AutoSaveGame` on `BP_arrGameMode_C` in `World /Game/Levels/AuroraFalls.AuroraFalls`. RRAutoSave's pawn check printed nil. The dump still has one `BP_Player_Conductor_C`.
 
-## Inventory
+## Live world (actor instances whose name starts with the class)
 
-Filled in after the dump. Each row is confirmed, renamed, missing, or new. The 2023 names to compare are on `Archived-version` under `plugins/world/src/controller/structs/beta-UE5`.
+| Kind | Count | Notes |
+|---|---|---|
+| `BP_SplineTrack_*` | 641 | Real track system. Includes trestles, straight sections, bridges. |
+| Spline switches | 38 | 19 left, 10 right, 7 three-way right, plus 2 no-ballast. |
+| `ADEPRECATED_SWITCH` | 0 | Old switch actor is not in this world. |
+| Rolling stock | 26 | `shay_C` 1, `porter042_C` 1, plantation cars 19, `skeletoncar_C` 4. |
+| Industries | 24 | Named `BP_industry_*`, including mines, farms, depot, water. |
+| Cranes | 24 | Named `BP_crane_*`. |
+| Player | 1 | `BP_Player_Conductor_C`. Also one player controller and one player state. |
 
-| Planned command | 2023 name to check | On this build | Notes |
+## Command inventory
+
+| Command | 2023 name | On this build | v1 |
 |---|---|---|---|
-| ping | none (local only) | | |
-| save | `ARRGameModeBase:SaveGame` | confirmed earlier by RRAutoSave | Do not call `AutoSaveGame` unless this dump shows it is safe |
-| switch | `SCharacter:ServerSetSplineTrackSwitch`, `ServerSwitchUp`, `ServerSwitchDown` | | |
-| engine_control | `ServerSetRaycastRegulator`, `Reverser`, `Brake`, `Whistle`, `Handvalve` | | |
-| crane | `SCharacter:ServerUseCrane` | | |
-| chute | `SCharacter:ServerUseChute` | | |
-| teleport | `Actor:K2_SetActorLocation` | | |
-| frames export | `arr.Framecar` | | |
-| tracks export | `SplineTrack` / Kinetic spline types | | |
+| ping | none | Local ack only. | yes |
+| save | `ARRGameModeBase:SaveGame` | Confirmed. `AutoSaveGame()` still exists. Do not call it. | yes |
+| switch | `ServerSwitchUp` / `ServerSwitchDown` / `ServerSetSplineTrackSwitch` | Those three are gone. Use `ASCharacter:ServerIncreaseSplineTrackSwitchState(ASplineTrack*)`. `ASplineTrack:SetSwitchStateDirectly(int32)` and `IncreaseSwitchState()` also exist. `SwitchState` and `MaxSwitchState` are on `ASplineTrack`. `ADEPRECATED_SWITCH:SwitchUp/Down` still exist in the class list and are unused in this world. | yes, new names |
+| engine_control | `ServerSetRaycastRegulator`, `Reverser`, `Bake`, `Whistle`, `Handvalve` | All five raycast RPCs are gone. `AFramecar` still has `MyRegulator`, `MyReverser`, `Mywhistle`, `ThrottleInput`, `BrakeInput`, `ReverserInput`, `VelocityMetersPerSecond`, `FrameName`, `FrameNumber`, `FrameType`, `maxspeedms`. Setters on the car: `ControlsSetRegulatorValue`, `ControlsSetBrakeValue`, `ControlsSetReverserValue`, `ControlsSetWhistleValue`, plus `SetRegulatorValue`, `SetBrakeValue`, `SetReverserValue`. Whistle also has `ASCharacter:ServerSetFramecarWhistle(AFramecar*, float)`. Handvalve as one RPC is gone. Compressor and generator have `ControlsSetCompressorValue`, `ControlsSetGeneratorValue`, `SetHandvalveCompressor`, `SetHandvalveGenerator`. These car setters are not marked server in the header. A host call still has to be proven in Phase 2. | yes for regulator, brake, reverser, whistle. Handvalve only as compressor/generator. |
+| crane | `ServerUseCrane` | Missing. `ACrane` has `StartCrane`, `StopCrane`, `ToggleCrane`, and `CraneUserPlayer`. | no |
+| chute | `ServerUseChute` | Missing. `AChute` has yaw/pitch, `StopChute`, and a hand valve. No use RPC. `ServerToggleFreightLoading(AActor*)` exists and is not a substitute yet. | no |
+| teleport | `K2_SetActorLocation` | Present on `AActor` as `K2_SetActorLocation(FVector, bool, FHitResult&, bool)`. Host RPCs also exist: `ASCharacter:ServerSetNewPlayerLocation(ASCharacter*, FVector)` and `AARRPlayerController:ServerSetPawnLocation(FVector)`. Target the conductor, not the nil pawn from the F9 check. | yes |
+| teleport_car | none in the v1 default | `ServerRerailFramecarToNewLocation` exists. Leave off. | no |
+| cheat_money / cheat_xp | `ChangePlayerMoney` / `ChangePlayerXP` | Still on `ASCharacter`, plus `ServerChangePlayerMoney` and `ServerChangePlayerXP`. Leave off. | no |
 
-Go / no-go for v1 engine control:
+## Export shape
 
-Go / no-go for v1 track drawing:
+Frames: one entry per `AFramecar` subclass. Read `FrameType`, `FrameName`, `FrameNumber`, actor location and yaw, `VelocityMetersPerSecond`, `maxspeedms`, `ThrottleInput` or `GetCurrentRegulatorSetting`, `BrakeInput` or `GetCurrentBrakeSetting`, `ReverserInput` or `GetCurrentReverserSetting`, whistle via `GetCurrentWhistleSetting`. `bIsLoco` separates engines from cars.
+
+Players: `BP_Player_Conductor_C` / `ASCharacter`. Location from the actor. `PlayerMoney` and `PlayerXp` exist. Do not export them until asked.
+
+Switches: `ASplineTrack` where `bIsSwitch` is set, or the `BP_SplineTrack_*switch*` classes. Fields: id, actor location, `SwitchState`, `MaxSwitchState`, `splineTrackType`.
+
+Tracks, slower file: each `ASplineTrack` with `splineTrackType` (`None`, `Ballast`, `Bridge`, `Bumper`, `Crossing`, `Switch`, `Track`, `Tunnel`), `StartLocation`, `endlocation`, `StartTangent`, `EndTangent`, and links `StartSpline1`, `EndSpline1`, `EndSpline2`, `EndSpline3`. That is enough to draw the 641 pieces. Sampling `SplineComp` can wait.
+
+Industries and facilities: `AIndustry.IndustryName` plus actor location. Storage amounts can wait. Water towers and sand houses are industries in this dump (`BP_industry_watertower_*`, `BP_industry_SandHouse_foundation_C`). Cranes export as position and `TypeOfFreight` only.
+
+## Go / no-go
+
+Engine control: go. v1 sets regulator, brake, reverser, and whistle on `AFramecar` from the host. The first live test is one regulator change on the Shay or the Porter. If `ControlsSetRegulatorValue` does not move the engine, try `SetRegulatorValue` and then `ServerSetFramecarWhistle` as the known server call. Do not call the 2023 raycast functions.
+
+Track drawing: go. Draw `ASplineTrack` from the replicated start, end, and tangents. Switches are spline tracks, not `ADEPRECATED_SWITCH`.
+
+Crane and chute commands: no-go for v1. Show them on the map. Do not send a command for them.
+
+No mod files until this go/no-go is accepted.

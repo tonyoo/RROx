@@ -6,7 +6,7 @@ This replaces the old RROx injector. The old Electron app, DLL, and plugins stay
 
 ## Status
 
-Phase 0. No mod is installed in the game yet. The next step is a live class dump from a loaded world, then a diff against the 2023 structs on `Archived-version`.
+Phase 0 inventory is in `PHASE0.md`. Engine control and track drawing are a go, using the Kinetic names in that file. Crane and chute commands are not. No mod is installed in the game yet.
 
 ## Layout
 
@@ -14,7 +14,7 @@ Phase 0. No mod is installed in the game yet. The next step is a live class dump
 |---|---|
 | `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
 | `PLAN.txt` | The build plan (6 Dec 2026). |
-| `PHASE0.md` | Dump steps and the class inventory. |
+| `PHASE0.md` | Class inventory and the go / no-go. |
 | `Archived-version` | Local git branch. Look here. Do not commit to it. |
 
-Game install, left alone until a dump exists: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are.
+Game install, still untouched: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 and RRAutoSave stay as they are.
