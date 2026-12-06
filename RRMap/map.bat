@@ -6,6 +6,11 @@ if errorlevel 1 (
     echo Node.js was not found. The map needs Node.
     exit /b 1
 )
+call "%~dp0kill_map.bat" /nopause
+if errorlevel 1 (
+    echo Could not free port 4732. The map server was not started.
+    exit /b 1
+)
 echo Starting the RailLink map. This does not launch the game.
 start "" "http://127.0.0.1:4732/"
 node server.js
