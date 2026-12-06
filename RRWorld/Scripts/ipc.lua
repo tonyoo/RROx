@@ -18,16 +18,31 @@ return function(config, util)
     local dir_ready = false
 
     local function escape(s)
-        return (s:gsub('[%z\1-\31\\"]', function(c)
-            if c == '"' then return '\\"' end
-            if c == '\\' then return '\\\\' end
-            if c == '\b' then return '\\b' end
-            if c == '\f' then return '\\f' end
-            if c == '\n' then return '\\n' end
-            if c == '\r' then return '\\r' end
-            if c == '\t' then return '\\t' end
-            return string.format("\\u%04x", c:byte())
-        end))
+        if type(s) ~= "string" then s = tostring(s or "") end
+        local parts = {}
+        for i = 1, #s do
+            local b = s:byte(i)
+            if b == 34 then
+                parts[#parts + 1] = '\\"'
+            elseif b == 92 then
+                parts[#parts + 1] = "\\\\"
+            elseif b == 8 then
+                parts[#parts + 1] = "\\b"
+            elseif b == 12 then
+                parts[#parts + 1] = "\\f"
+            elseif b == 10 then
+                parts[#parts + 1] = "\\n"
+            elseif b == 13 then
+                parts[#parts + 1] = "\\r"
+            elseif b == 9 then
+                parts[#parts + 1] = "\\t"
+            elseif b < 32 then
+                parts[#parts + 1] = string.format("\\u%04x", b)
+            else
+                parts[#parts + 1] = s:sub(i, i)
+            end
+        end
+        return table.concat(parts)
     end
 
     local function encode(v)
