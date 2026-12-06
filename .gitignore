@@ -2,3 +2,9 @@ Thumbs.db
 Desktop.ini
 phase0/raw/
 node_modules/
+RRMap/art/
+RRMap/extract/
+# Local backups made before each edit (any folder named bak-*)
+bak-*/
+# Map user data (custom names saved by the map)
+RRMap/data/
