@@ -1,4 +1,18 @@
 -- RailLink RRWorld. Reads the world and runs host commands from inbox.jsonl.
+--
+-- Tick design (2026-12-06 fix for "Ref was not function" then a silent exporter):
+-- All mod Lua runs on the game thread. The pulse is LoopInGameThreadWithDelay, a
+-- UE4SS v4 delayed action that keeps ONE registry ref for its whole life and is
+-- re-armed by UE4SS itself on the game thread, even if a pulse throws.
+-- The old design ran a LoopAsync body on UE4SS's async thread every 100 ms and
+-- called ExecuteInGameThread from there. That runs Lua on two OS threads against
+-- one lua_State (the async state and the hook state are lua_newthread children of
+-- the same mod state, so they share the registry and the GC). UE4SS v4.0.0 only
+-- guards the ref side; the game thread unrefs and GCs without that lock. When a
+-- registry slot got corrupted, UE4SS dropped our queued pulse with "Ref was not
+-- function", and our own `pending` latch then blocked every later pulse forever.
+-- LoopAsync is used only as a last-resort fallback when the delayed-action API is
+-- missing, and then without a latch that can stick.
 
 local TAG = "[RRWorld] "
 
@@ -48,11 +62,22 @@ local ok_boot, boot_err = pcall(function()
     log("bridge dir " .. config.bridge_dir)
     log("commands enabled: " .. tostring(commands.enabled))
 
-    local pending = false
+    local poll_ms = math.max(50, math.floor(config.poll_interval_ms or 100))
+    local export_every = math.max(1, math.floor((config.live_interval_ms or 1000) / poll_ms))
+    local watchdog_ms = 5000
+    local stall_seconds = math.max(10, math.floor(config.watchdog_stall_seconds or 10))
+
     local until_export = 0
-    local export_every = math.max(1, math.floor((config.live_interval_ms or 1000) / (config.poll_interval_ms or 100)))
+    local last_tick = os.time()     -- wall clock of the last pulse that ran
+    local last_watch = os.time()
+    local ticks = 0
+    local rearms = 0
+    local loop_handle = nil
+    local loop_kind = "none"
+
     local function game_tick()
-        pending = false
+        last_tick = os.time()
+        ticks = ticks + 1
         local ran = false
         local ok_cmd, err_cmd = pcall(function()
             ran = commands.poll()
@@ -65,38 +90,133 @@ local ok_boot, boot_err = pcall(function()
             if not ok then log("tick error: " .. tostring(err)) end
         end
     end
+    -- Pinned so the function can never be collected while UE4SS holds a ref to it.
     _G.RRWorld_GameTick = game_tick
 
-    local function loop_body()
-        if not pending then
-            pending = true
-            local ok, err = pcall(ExecuteInGameThread, game_tick)
-            if not ok then
-                pending = false
-                log("queue failed: " .. tostring(err))
-            end
+    local has_delayed = type(LoopInGameThreadWithDelay) == "function"
+
+    -- Fallback only. Never latches: a queued pulse that UE4SS drops is retried
+    -- after one second instead of blocking the loop forever.
+    local queued_at = nil
+    local function async_body()
+        local now = os.time()
+        if queued_at and now - queued_at < 2 then return false end
+        queued_at = now
+        local ok, err = pcall(ExecuteInGameThread, function()
+            queued_at = nil
+            game_tick()
+        end)
+        if not ok then
+            queued_at = nil
+            log("queue failed: " .. tostring(err))
         end
         return false
     end
-    _G.RRWorld_Loop = loop_body
+    _G.RRWorld_Loop = async_body
 
-    local ok_loop, err_loop = pcall(function()
-        LoopAsync(config.poll_interval_ms or 100, loop_body)
-    end)
-    log("timer " .. (ok_loop and "started" or ("FAILED: " .. tostring(err_loop))))
+    local function arm(reason)
+        if has_delayed then
+            if loop_handle and type(CancelDelayedAction) == "function" then
+                pcall(CancelDelayedAction, loop_handle)
+            end
+            local ok, handle = pcall(LoopInGameThreadWithDelay, poll_ms, game_tick)
+            if ok then
+                loop_handle = handle
+                loop_kind = "game-thread loop"
+                log("tick armed (" .. reason .. "): LoopInGameThreadWithDelay " .. poll_ms .. " ms, handle " .. tostring(handle))
+                return true
+            end
+            log("tick arm FAILED (" .. reason .. "): " .. tostring(handle))
+            return false
+        end
+        if loop_kind == "async fallback" then
+            queued_at = nil   -- the LoopAsync is still alive; just clear a stuck queue
+            log("tick re-armed (" .. reason .. "): cleared async queue")
+            return true
+        end
+        local ok, err = pcall(LoopAsync, poll_ms, async_body)
+        if ok then
+            loop_kind = "async fallback"
+            log("tick armed (" .. reason .. "): LoopAsync fallback " .. poll_ms .. " ms (no delayed-action API)")
+            return true
+        end
+        log("tick arm FAILED (" .. reason .. "): " .. tostring(err))
+        return false
+    end
+
+    local function loop_alive()
+        if not (has_delayed and loop_handle) then return true end
+        local fn = IsValidDelayedActionHandle or IsDelayedActionActive
+        if type(fn) ~= "function" then return true end
+        local ok, alive = pcall(fn, loop_handle)
+        if not ok then return true end
+        return alive ~= false
+    end
+
+    -- Runs on the game thread too. If the watchdog itself was late, the game was
+    -- hitching (map load, save), so it only resets its clocks.
+    local function check_stall(source)
+        local now = os.time()
+        local late = now - last_watch
+        last_watch = now
+        if source == "watchdog" and late * 1000 > watchdog_ms * 2 + 1000 then
+            last_tick = now
+            return
+        end
+        local quiet = now - last_tick
+        if quiet >= stall_seconds or not loop_alive() then
+            rearms = rearms + 1
+            log("watchdog: no tick for " .. quiet .. " s (" .. source .. "), re-arming #" .. rearms)
+            last_tick = now
+            arm("watchdog")
+        end
+    end
+
+    local function watchdog()
+        local ok, err = pcall(check_stall, "watchdog")
+        if not ok then log("watchdog error: " .. tostring(err)) end
+    end
+    _G.RRWorld_Watchdog = watchdog
 
     local ok_hook, err_hook = pcall(function()
         RegisterLoadMapPostHook(function()
             export.on_load_map()
+            -- A load is a natural hitch: start the stall clock fresh, then check.
+            last_tick = os.time()
+            local ok, err = pcall(check_stall, "load-map")
+            if not ok then log("watchdog error: " .. tostring(err)) end
         end)
     end)
     log("load-map hook: " .. (ok_hook and "registered" or ("unavailable: " .. tostring(err_hook))))
 
-    pcall(ExecuteInGameThread, game_tick)
+    if has_delayed then
+        local ok_wd, wd = pcall(LoopInGameThreadWithDelay, watchdog_ms, watchdog)
+        log("watchdog: " .. (ok_wd and ("armed every " .. watchdog_ms .. " ms, stall after " .. stall_seconds .. " s, handle " .. tostring(wd)) or ("FAILED: " .. tostring(wd))))
+    else
+        log("watchdog: off (no delayed-action API); the async fallback cannot latch")
+    end
+
+    -- Arm the pulse from the game thread, after this script has finished, so no
+    -- pulse can run while this (non-game) thread is still inside the mod's Lua.
+    -- If this one-shot is ever lost, the watchdog arms the pulse after the stall time.
+    local armed_later = false
+    if has_delayed and type(ExecuteInGameThreadWithDelay) == "function" then
+        armed_later = pcall(ExecuteInGameThreadWithDelay, 500, function()
+            last_tick = os.time()
+            arm("startup")
+        end)
+    end
+    if armed_later then
+        log("timer started (game-thread loop arms in 500 ms)")
+    elseif arm("startup") then
+        log("timer started (" .. loop_kind .. ")")
+    else
+        error("no tick could be armed")
+    end
 end)
 
 if not ok_boot then
     log("startup FAILED: " .. tostring(boot_err))
 else
-    log("ready: phase 2 commands")
+    log("ready: phase 2 commands, game-thread tick")
 end
