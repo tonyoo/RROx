@@ -15,3 +15,13 @@ Phase 2 — restart onto this build, stay in Aurora Falls, then:
 10. send.bat engine <id> regulator 0.5 on the Shay or the Porter. The ack names the setter, or says the value stayed put.
 11. send.bat teleport <x> <y> <z>. The ack says teleport called, z offset 500.
 12. A bad command id acks ok false. The game stays up.
+
+Phase 3 — map. The game can stay running. Do not use map.bat to start the game.
+
+13. With the game closed, or before world.json exists, open http://127.0.0.1:4732/. The page says "Waiting for world.json".
+14. Load Aurora Falls and wait out the grace period. The map shows tracks, you, the locomotives, and switches. A moving train moves on the map.
+15. Click a switch and set the other state. The switch flips in the game and on the next snapshot.
+16. Click the Porter or the Shay and release the regulator slider. The ack names the setter.
+17. Turn on Teleport and click the map. You move. The game adds 500 to Z.
+18. An industry or crane popup does not send a command.
+19. Close the map page. The game keeps running.

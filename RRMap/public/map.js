@@ -1,0 +1,1987 @@
+(function (P) {
+    var canvas = document.getElementById("map");
+    var ctx = canvas.getContext("2d");
+    var statusEl = document.getElementById("status");
+    var hintEl = document.getElementById("hint");
+    var panel = document.getElementById("panel");
+    var panelTitle = document.getElementById("panel-title");
+    var panelBody = document.getElementById("panel-body");
+    var followBtn = document.getElementById("follow");
+    var teleportBtn = document.getElementById("teleport");
+
+    var view = { cx: 0, cy: 0, zoom: 11, w: 1, h: 1 };
+    var follow = true;
+    var teleportMode = false;
+    var world = null;
+    var tracks = null;
+    var trackKey = "";
+    var lastEventSeq = 0;
+    var dirty = true;
+    var drag = null;
+    var selection = null;
+    var hoverHit = null;     // { kind, item } while the overlap chooser is hovered
+    var chooserHits = null;  // hits listed in the open chooser, or null
+    var tiles = new Map();
+    var pending = null;
+    var waitReason = "ok";
+    var failSince = 0;      // when the current streak of bad/missing/stale polls began; 0 = healthy
+    var lastLive = null;    // last snapshot that was not a menu or grace snapshot
+    var worldBusy = false;
+    var tracksBusy = false;
+    var SOFT_WAIT_MS = 5000; // a bad poll streak shorter than this is never shown
+    var staleEl = document.getElementById("stale");
+    var groundChoice = "auto";
+    try { groundChoice = localStorage.getItem("raillink-ground") || "auto"; } catch (e) {}
+    var GROUND_CHOICES = ["auto", "mini", "height", "none", "bg6", "bg11"];
+    if (GROUND_CHOICES.indexOf(groundChoice) < 0) groundChoice = "auto";
+    var gameManifest = null;    // art/game/maps.json, null until loaded or when the tiles are missing
+    var gameManifestState = "loading";
+    var defaultColors = { tracks: "#e8dcbe", switches: "#e2a84a", locos: "#d85a30" };
+    var colors = { tracks: defaultColors.tracks, switches: defaultColors.switches, locos: defaultColors.locos };
+    try {
+        var savedColors = JSON.parse(localStorage.getItem("raillink-colors") || "{}");
+        Object.keys(defaultColors).forEach(function (key) {
+            if (typeof savedColors[key] === "string" && /^#[0-9a-fA-F]{6}$/.test(savedColors[key])) colors[key] = savedColors[key];
+        });
+    } catch (e) {}
+
+    function colorWithAlpha(hex, alpha) {
+        var n = parseInt(String(hex).slice(1), 16);
+        if (!isFinite(n)) return hex;
+        return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
+    }
+
+    function saveColors() {
+        try { localStorage.setItem("raillink-colors", JSON.stringify(colors)); } catch (e) {}
+    }
+
+    // ---- Icons ---------------------------------------------------------------
+    // Settings > Icons: "custom" (generated set in /icons/), "game" (extracted game icons in
+    // /icons/game/) or "dots" (the old circles). Images are loaded once; anything that is not
+    // loaded (yet, or at all) is drawn as the old circle/diamond so the map never goes blank.
+    var ICON_CHOICES = ["custom", "game", "dots"];
+    var iconChoice = "custom";
+    try { iconChoice = localStorage.getItem("raillink-icons") || "custom"; } catch (e) {}
+    if (ICON_CHOICES.indexOf(iconChoice) < 0) iconChoice = "custom";
+    var CUSTOM_KEYS = ["logging_camp", "sawmill", "coal_mine", "iron_ore_mine", "gold_mine", "oil_field", "cattle_farm", "wheat_farm",
+        "smelter", "iron_works", "refinery", "packing_plant", "water_tower", "sand_house", "coal_tower", "firewood",
+        "locomotive", "wagon", "boxcar", "switch", "turntable", "telegraph", "player", "engine_house", "pin"];
+    var GAME_FILES = {
+        logging_camp: "Logging_Camp_Icon", sawmill: "Sawmill_Icon", coal_mine: "Coal_Mine", iron_ore_mine: "Iron_Ore_Mine_Icon",
+        gold_mine: "Gold_Mine", oil_field: "Oil_Field_Icon", cattle_farm: "Cattle_Farm", wheat_farm: "Wheat_Farm",
+        smelter: "Smelter_Icon", iron_works: "Iron_Works_Icon", gold_smelter: "Gold_Smelter", stamp_mill: "StampMill",
+        refinery: "Rafinery_Icon", packing_plant: "Packing_Plant", freight_depot: "Freight_Depot", railway_agency: "Railway_Agency",
+        dredge: "Dredge", telegraph: "Telegraph_Icon", engine_house: "Engine_House_Icon", water_well: "Waterwell",
+        water_tower: "Water_Tower_Water", sand_house: "Sand_House_Icon", coal_tower: "Coal_Tower_Icon", firewood: "Firewood_Icon",
+        locomotive: "Locomotive_White_Icon", wagon: "Car_White_Icon_Legend", boxcar: "Car_White_Icon_6", switch: "Switch_White_Icon",
+        turntable: "Turntable_White_Icon", player: "Player_icon_outline"
+    };
+    // Types the custom set has no icon for borrow the closest one.
+    var CUSTOM_ALIAS = { gold_smelter: "smelter", stamp_mill: "gold_mine", freight_depot: "boxcar", railway_agency: "telegraph",
+        dredge: "gold_mine", water_well: "water_tower" };
+    var iconImgs = { custom: {}, game: {} };
+
+    // ---- Custom names -------------------------------------------------------------
+    // Saved by server.js in RRMap\data\names.json. Key = level | type | number | game name when the car has a
+    // number or name that no other car shares (these survive game restarts); otherwise level | frame id, which only
+    // lasts until the game restarts (frame ids are memory addresses).
+    var names = {};
+    var namesState = "loading";   // loading | ok | off (server has no /api/names yet)
+    var nameKeyCache = { src: null, map: null };
+
+    function loadNames() {
+        fetch("/api/names", { cache: "no-store" }).then(function (res) {
+            if (!res.ok) throw new Error("no names api");
+            return res.json();
+        }).then(function (body) {
+            if (!body || typeof body.names !== "object" || !body.names) throw new Error("bad names");
+            names = body.names;
+            namesState = "ok";
+            dirty = true;
+            draw();
+        }).catch(function () { namesState = "off"; });
+    }
+
+    function gameLabel(item) {
+        return labelOf(item && item.name);
+    }
+
+    function nameKeyMap() {
+        var w = shownWorld();
+        if (!w) return new Map();
+        if (nameKeyCache.src === w.frames) return nameKeyCache.map;
+        var counts = {};
+        var parts = {};
+        (w.frames || []).forEach(function (f) {
+            var base = [w.level || "", f.type || "", labelOf(f.number), gameLabel(f)].join("|").replace(/\|\|+$/, "|");
+            parts[f.id] = base;
+            counts[base] = (counts[base] || 0) + 1;
+        });
+        var map = new Map();
+        (w.frames || []).forEach(function (f) {
+            var hasNameOrNumber = !!(labelOf(f.number) || gameLabel(f));
+            var base = parts[f.id];
+            map.set(f.id, hasNameOrNumber && counts[base] === 1 ? "n:" + base : "id:" + (w.level || "") + "|" + f.id);
+        });
+        nameKeyCache = { src: w.frames, map: map };
+        return map;
+    }
+
+    function nameKey(item) {
+        return nameKeyMap().get(item && item.id) || ("id:|" + (item && item.id));
+    }
+
+    function customName(item) {
+        var rec = names[nameKey(item)];
+        return rec && typeof rec.name === "string" ? rec.name : "";
+    }
+
+    // What to call a frame in popups, the chooser and tooltips.
+    function frameName(item, fallback) {
+        return customName(item) || gameLabel(item) || fallback || "";
+    }
+
+    function saveName(item, text) {
+        return fetch("/api/names", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key: nameKey(item), name: text, game: gameLabel(item), type: item.type || "" }),
+        }).then(function (res) {
+            return res.json().then(function (body) {
+                if (!res.ok) throw new Error(body && body.error || "save failed");
+                names = body.names || {};
+                nameKeyCache = { src: null, map: null };
+                dirty = true;
+                draw();
+            });
+        });
+    }
+
+    // ---- Brake tint ---------------------------------------------------------------
+    // frames[].brake is AFramecar.MyBrake.BrakeValue (fallback BrakeInput), 0..1. A missing or
+    // non-numeric value counts as 0 so older exports still draw normally.
+    var showBrakeTint = true;
+    try { showBrakeTint = localStorage.getItem("raillink-braketint") !== "0"; } catch (e) {}
+    var BRAKE_RGB = [227, 38, 43];
+    var tintCanvas = null;
+
+    function brakeFrac(item) {
+        var v = item ? Number(item.brake) : NaN;
+        if (!isFinite(v)) return 0;
+        return Math.max(0, Math.min(1, v));
+    }
+    function brakeText(item) {
+        return "Brake: " + Math.round(brakeFrac(item) * 100) + "%";
+    }
+    function activeTint(item) {
+        var f = showBrakeTint ? brakeFrac(item) : 0;
+        return f < 0.01 ? 0 : f;
+    }
+    function mixHex(hex, frac) {
+        var n = parseInt(String(hex).slice(1), 16);
+        if (!isFinite(n)) return hex;
+        var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        return "rgb(" + Math.round(r + (BRAKE_RGB[0] - r) * frac) + "," + Math.round(g + (BRAKE_RGB[1] - g) * frac) + "," + Math.round(b + (BRAKE_RGB[2] - b) * frac) + ")";
+    }
+    // The icon recoloured toward red in proportion to frac (red over the icon's own pixels only).
+    function tintedIcon(img, size, frac) {
+        try {
+            if (!tintCanvas) tintCanvas = document.createElement("canvas");
+            var dpr = window.devicePixelRatio || 1;
+            var px = Math.max(4, Math.ceil(size * dpr));
+            tintCanvas.width = px;
+            tintCanvas.height = px;
+            var t = tintCanvas.getContext("2d");
+            if (!t) return img;
+            t.clearRect(0, 0, px, px);
+            t.imageSmoothingEnabled = true;
+            t.imageSmoothingQuality = "high";
+            t.drawImage(img, 0, 0, px, px);
+            t.globalCompositeOperation = "source-atop";
+            t.fillStyle = "rgba(" + BRAKE_RGB.join(",") + "," + (0.85 * frac).toFixed(3) + ")";
+            t.fillRect(0, 0, px, px);
+            t.globalCompositeOperation = "source-over";
+            return tintCanvas;
+        } catch (e) {
+            return img;
+        }
+    }
+    // Red ring (and soft glow) around a marker; grows with frac so it still reads when the icon is small.
+    function brakeHalo(sx, sy, radius, frac) {
+        if (!frac) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(" + BRAKE_RGB.join(",") + "," + (0.28 * frac).toFixed(3) + ")";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(" + BRAKE_RGB.join(",") + "," + Math.min(1, 0.25 + 0.75 * frac).toFixed(3) + ")";
+        ctx.lineWidth = 1 + 1.6 * frac;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function loadIcon(set, key, url, size) {
+        var rec = { img: new Image(), state: "loading" };
+        rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
+        rec.img.onerror = function () { rec.state = "missing"; };
+        try { rec.img.src = url; } catch (e) { rec.state = "missing"; }
+        (iconImgs[set][key] = iconImgs[set][key] || {})[size] = rec;
+    }
+    function preloadIcons() {
+        CUSTOM_KEYS.forEach(function (k) {
+            loadIcon("custom", k, "/icons/" + k + ".png", 64);
+            loadIcon("custom", k, "/icons/" + k + "_32.png", 32);
+        });
+        Object.keys(GAME_FILES).forEach(function (k) { loadIcon("game", k, "/icons/game/" + GAME_FILES[k] + ".png", 128); });
+    }
+    function iconImage(key, px) {
+        if (iconChoice === "dots" || !key) return null;
+        var set = iconChoice;
+        var k = key;
+        if (set === "custom" && !iconImgs.custom[k] && CUSTOM_ALIAS[k]) k = CUSTOM_ALIAS[k];
+        var by = iconImgs[set][k];
+        if (!by) return null;
+        var rec = set === "custom" ? ((px <= 18 && by[32] && by[32].state === "ok") ? by[32] : by[64]) : by[128];
+        return rec && rec.state === "ok" && rec.img.naturalWidth > 0 ? rec.img : null;
+    }
+
+    // Marker key from the name/type/class text; null when nothing matches.
+    function markerKey(item) {
+        var t = (String(item.name || "") + " " + String(item.type || "") + " " + String(item["class"] || "")).toLowerCase();
+        if (/engine.?house|roundhouse/.test(t)) return "engine_house";
+        if (/railexpress|railwayagency|agency/.test(t)) return "railway_agency";
+        if (/telegraph/.test(t)) return "telegraph";
+        if (/goldsmelter/.test(t)) return "gold_smelter";
+        if (/stampmill/.test(t)) return "stamp_mill";
+        if (/dredge/.test(t)) return "dredge";
+        if (/goldmine/.test(t)) return "gold_mine";
+        if (/logcamp|logging/.test(t)) return "logging_camp";
+        if (/sawmill/.test(t)) return "sawmill";
+        if (/ironoremine/.test(t)) return "iron_ore_mine";
+        if (/ironworks/.test(t)) return "iron_works";
+        if (/coaltower/.test(t)) return "coal_tower";
+        if (/coalmine/.test(t)) return "coal_mine";
+        if (/oilfield/.test(t)) return "oil_field";
+        if (/cattle/.test(t)) return "cattle_farm";
+        if (/wheat/.test(t)) return "wheat_farm";
+        if (/smelter/.test(t)) return "smelter";
+        if (/refinery/.test(t)) return "refinery";
+        if (/meatpacking|packing/.test(t)) return "packing_plant";
+        if (/freightdepot/.test(t)) return "freight_depot";
+        if (/waterwell/.test(t)) return "water_well";
+        if (/watertower|water_tower/.test(t)) return "water_tower";
+        if (/sandhouse/.test(t)) return "sand_house";
+        if (/firewood/.test(t)) return "firewood";
+        var kind = String(item.kind || "").toLowerCase();
+        if (kind === "water") return "water_tower";
+        if (kind === "sand") return "sand_house";
+        if (kind === "coal") return "coal_tower";
+        if (kind === "firewood") return "firewood";
+        return null;
+    }
+
+    // Icon size in CSS px: about 14 at zoom 9 and below, about 28 at zoom 14, scaled per kind.
+    var KIND_SCALE = { industry: 1, facility: 0.85, turntable: 1, loco: 1.05, car: 0.62, "switch": 0.72, player: 1.05 };
+    function baseIconSize() {
+        return Math.max(14, Math.min(28, 14 + (view.zoom - 9) * 2.8));
+    }
+    function iconSize(kind) {
+        var s = baseIconSize() * (KIND_SCALE[kind] || 1);
+        return Math.max(kind === "car" ? 9 : 11, Math.round(s));
+    }
+    function hitRadius(kind, floor) {
+        return iconChoice === "dots" ? floor : Math.max(floor, iconSize(kind) / 2 + 3);
+    }
+
+    // Draw one icon centred on (sx, sy). rot is radians clockwise (canvas convention),
+    // flip mirrors it left-right first. Returns false when no image is ready.
+    function drawIcon(key, kind, sx, sy, rot, flip, tint) {
+        var size = iconSize(kind);
+        var img = iconImage(key, size);
+        if (!img) return false;
+        ctx.save();
+        ctx.translate(sx, sy);
+        if (rot) ctx.rotate(rot);
+        if (flip) ctx.scale(-1, 1);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        if (iconChoice === "game" && /^(locomotive|wagon|boxcar|switch|turntable|player)$/.test(key)) {
+            ctx.shadowColor = "rgba(0,0,0,0.85)";
+            ctx.shadowBlur = 3;
+        }
+        ctx.drawImage(tint ? tintedIcon(img, size, tint) : img, -size / 2, -size / 2, size, size);
+        ctx.restore();
+        return true;
+    }
+
+    // Heading of a frame on screen: returns { rot, flip } for a side-on icon that faces right,
+    // never upside down (it mirrors instead of turning past vertical).
+    function sideHeading(item) {
+        if (item.yaw == null || !isFinite(Number(item.yaw))) return { rot: 0, flip: false };
+        var rad = Number(item.yaw) * Math.PI / 180;
+        var dx = -Math.cos(rad);
+        var dy = -Math.sin(rad);
+        if (dx < 0) return { rot: Math.atan2(dy, -dx), flip: true };
+        return { rot: Math.atan2(dy, dx), flip: false };
+    }
+
+    // Facilities that sit on top of an industry of the same spot are the same building.
+    function dedupedFacilities(world) {
+        var inds = world.industries || [];
+        return (world.facilities || []).filter(function (f) {
+            if (f.x == null || f.y == null) return false;
+            return !inds.some(function (i) { return i.x != null && Math.hypot(i.x - f.x, i.y - f.y) < 300; });
+        });
+    }
+
+    function labelOf(value) {
+        return String(value == null ? "" : value).replace(/<br\s*\/?>/gi, " ").replace(/[\r\n]+/g, " ").replace(/ +/g, " ").trim();
+    }
+
+    function setStatus(text) {
+        statusEl.textContent = text;
+    }
+
+    function setHint(text) {
+        hintEl.textContent = text;
+    }
+
+    function resize() {
+        var dpr = window.devicePixelRatio || 1;
+        var rect = canvas.getBoundingClientRect();
+        view.w = Math.max(1, rect.width);
+        view.h = Math.max(1, rect.height);
+        canvas.width = Math.floor(view.w * dpr);
+        canvas.height = Math.floor(view.h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        dirty = true;
+    }
+
+    function tileZoom() {
+        return Math.min(12, Math.max(7, Math.round(view.zoom)));
+    }
+
+    function screenToWorld(sx, sy, cx, cy) {
+        var center = P.mercator(cx == null ? view.cx : cx, cy == null ? view.cy : cy, view.zoom);
+        return P.inverse(center.mx + (sx - view.w / 2), center.my + (sy - view.h / 2), view.zoom);
+    }
+
+    function worldToScreen(x, y) {
+        var p = P.mercator(x, y, view.zoom);
+        var c = P.mercator(view.cx, view.cy, view.zoom);
+        return { sx: view.w / 2 + (p.mx - c.mx), sy: view.h / 2 + (p.my - c.my) };
+    }
+
+    function onScreen(pt, pad) {
+        return pt.sx >= -pad && pt.sy >= -pad && pt.sx <= view.w + pad && pt.sy <= view.h + pad;
+    }
+
+    // Ground is either a game map ({ game, style }) or an old RROx tile set ("bg6", "bg11"), or null.
+    // Auto, Minimap and Height lines always use the game images for the loaded level.
+    function activeGround() {
+        if (groundChoice === "none") return null;
+        if (groundChoice === "bg6" || groundChoice === "bg11") return groundChoice;
+        var w = shownWorld();
+        var key = P.gameMap(w && (w.level || w.world));
+        if (!key || !gameManifest || !gameManifest.maps || !gameManifest.maps[key]) return null;
+        return { game: key, style: groundChoice === "mini" || groundChoice === "height" ? groundChoice : "maxi" };
+    }
+
+    function groundLabel(set) {
+        if (set === "bg6") return "old Pine Valley tiles";
+        if (set === "bg11") return "old Lake Valley tiles";
+        if (set && set.game) return "game map" + (set.style === "mini" ? " (minimap)" : set.style === "height" ? " + height lines" : "");
+        return "";
+    }
+
+    function loadGameManifest() {
+        fetch("/game/maps.json", { cache: "no-store" }).then(function (res) {
+            if (!res.ok) throw new Error("missing");
+            return res.json();
+        }).then(function (body) {
+            gameManifest = body;
+            gameManifestState = "ok";
+            describeWorld();
+            dirty = true;
+            draw();
+        }).catch(function () {
+            gameManifestState = "missing";
+            describeWorld();
+        });
+    }
+
+    function requestGameTile(map, kind, level, tx, ty) {
+        var key = "game/" + map + "/" + kind + "/" + level + "/" + tx + "_" + ty;
+        if (tiles.has(key)) return tiles.get(key);
+        var rec = { img: new Image(), state: "loading" };
+        rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
+        rec.img.onerror = function () { rec.state = "missing"; };
+        rec.img.src = "/" + key + ".webp";
+        tiles.set(key, rec);
+        return rec;
+    }
+
+    // Tiles are pre-rotated so tile (tx, ty) has its top-left corner at X = half - tx*tile*cm, Y = half - ty*tile*cm
+    // (game +X is screen left, +Y is screen up). Corners go through the same projection as tracks.
+    function drawGameLevel(map, kind, info, lv) {
+        var half = info.half;
+        var cm = lv.cm_per_px;
+        var span = (gameManifest.tile || 512) * cm;
+        var a = screenToWorld(0, 0);
+        var b = screenToWorld(view.w, view.h);
+        var xMax = Math.max(a.x, b.x), xMin = Math.min(a.x, b.x);
+        var yMax = Math.max(a.y, b.y), yMin = Math.min(a.y, b.y);
+        var tx0 = Math.max(0, Math.floor((half - xMax) / span));
+        var tx1 = Math.min(lv.tiles - 1, Math.floor((half - xMin) / span));
+        var ty0 = Math.max(0, Math.floor((half - yMax) / span));
+        var ty1 = Math.min(lv.tiles - 1, Math.floor((half - yMin) / span));
+        for (var ty = ty0; ty <= ty1; ty++) {
+            for (var tx = tx0; tx <= tx1; tx++) {
+                var rec = requestGameTile(map, kind, lv.level, tx, ty);
+                if (rec.state !== "ok") continue;
+                var x0 = half - tx * span, y0 = half - ty * span;
+                var p = worldToScreen(x0, y0);
+                var q = worldToScreen(x0 - rec.img.naturalWidth * cm, y0 - rec.img.naturalHeight * cm);
+                ctx.drawImage(rec.img, p.sx, p.sy, q.sx - p.sx + 0.5, q.sy - p.sy + 0.5);
+            }
+        }
+    }
+
+    function drawGameKind(map, kind, info) {
+        var levels = info.levels || [];
+        if (!levels.length) return;
+        var coarse = levels[levels.length - 1];
+        // Finest level needed: image pixels no larger than about 1.25 screen pixels.
+        var ppc = P.pxPerCm(view.zoom);
+        var pick = levels[0];
+        for (var i = levels.length - 1; i >= 0; i--) {
+            if (levels[i].cm_per_px * ppc <= 1.25) { pick = levels[i]; break; }
+        }
+        // The coarse level is always drawn first so a pan or zoom never shows a hole while finer tiles load.
+        drawGameLevel(map, kind, info, coarse);
+        if (pick !== coarse) drawGameLevel(map, kind, info, pick);
+    }
+
+    function drawGame(g) {
+        var info = gameManifest.maps[g.game];
+        if (g.style === "mini") {
+            drawGameKind(g.game, "mini", info);
+            return;
+        }
+        drawGameKind(g.game, "maxi", info);
+        if (g.style === "height") {
+            ctx.globalCompositeOperation = "screen";
+            ctx.globalAlpha = 0.45;
+            drawGameKind(g.game, "height", info);
+        }
+    }
+
+    function requestTile(set, z, x, y) {
+        var ext = set === "bg6" ? "webp" : "png";
+        var key = set + "/" + z + "/" + x + "/" + y;
+        if (tiles.has(key)) return tiles.get(key);
+        var rec = { img: new Image(), state: "loading" };
+        rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
+        rec.img.onerror = function () { rec.state = "missing"; };
+        rec.img.src = "/" + key + "." + ext;
+        tiles.set(key, rec);
+        return rec;
+    }
+
+    function drawTiles() {
+        var set = activeGround();
+        if (!set) return;
+        if (set.game) {
+            drawGame(set);
+            return;
+        }
+        var tz = tileZoom();
+        var scale = Math.pow(2, view.zoom - tz);
+        var c = P.mercator(view.cx, view.cy, view.zoom);
+        var left = Math.floor(((c.mx - view.w / 2) / scale) / 256) - 1;
+        var right = Math.floor(((c.mx + view.w / 2) / scale) / 256) + 1;
+        var top = Math.floor(((c.my - view.h / 2) / scale) / 256) - 1;
+        var bottom = Math.floor(((c.my + view.h / 2) / scale) / 256) + 1;
+        var size = 256 * scale;
+        for (var ty = top; ty <= bottom; ty++) {
+            for (var tx = left; tx <= right; tx++) {
+                var rec = requestTile(set, tz, tx, ty);
+                if (rec.state !== "ok") continue;
+                var mx = tx * 256 * scale;
+                var my = ty * 256 * scale;
+                var sx = view.w / 2 + (mx - c.mx);
+                var sy = view.h / 2 + (my - c.my);
+                ctx.drawImage(rec.img, sx, sy, size + 0.5, size + 0.5);
+            }
+        }
+    }
+
+    function strokeCurve(a, b, ta, tb) {
+        var chord = Math.hypot((b.x || 0) - (a.x || 0), (b.y || 0) - (a.y || 0));
+        var use = ta && tb && a.x != null && b.x != null && chord > 1;
+        if (use) {
+            var tlen = Math.hypot(ta.x || 0, ta.y || 0) + Math.hypot(tb.x || 0, tb.y || 0);
+            if (tlen > chord * 8) use = false;
+        }
+        ctx.beginPath();
+        if (!use) {
+            if (a.x == null) return;
+            var p0 = worldToScreen(a.x, a.y);
+            ctx.moveTo(p0.sx, p0.sy);
+            if (b && b.x != null) {
+                var p1 = worldToScreen(b.x, b.y);
+                ctx.lineTo(p1.sx, p1.sy);
+            }
+        } else {
+            var steps = 8;
+            for (var i = 0; i <= steps; i++) {
+                var u = i / steps;
+                var o = 1 - u;
+                var c1x = a.x + ta.x / 3;
+                var c1y = a.y + ta.y / 3;
+                var c2x = b.x - tb.x / 3;
+                var c2y = b.y - tb.y / 3;
+                var x = o * o * o * a.x + 3 * o * o * u * c1x + 3 * o * u * u * c2x + u * u * u * b.x;
+                var y = o * o * o * a.y + 3 * o * o * u * c1y + 3 * o * u * u * c2y + u * u * u * b.y;
+                var p = worldToScreen(x, y);
+                if (i === 0) ctx.moveTo(p.sx, p.sy);
+                else ctx.lineTo(p.sx, p.sy);
+            }
+        }
+        ctx.stroke();
+    }
+
+    function drawTracks() {
+        if (!tracks || !tracks.tracks) return;
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = colorWithAlpha(colors.tracks, 0.9);
+        var list = tracks.tracks;
+        for (var i = 0; i < list.length; i++) {
+            var t = list[i];
+            if (!t) continue;
+            var a = t.start || { x: t.x, y: t.y };
+            var b = t.end || a;
+            if (a.x == null) continue;
+            var pa = worldToScreen(a.x, a.y);
+            var pb = b.x == null ? pa : worldToScreen(b.x, b.y);
+            if (!onScreen(pa, 80) && !onScreen(pb, 80)) continue;
+            try {
+                strokeCurve(a, b, t.start_tangent, t.end_tangent);
+            } catch (e) {}
+        }
+    }
+
+    function dot(x, y, color, r) {
+        if (x == null || y == null) return null;
+        var p = worldToScreen(x, y);
+        if (!onScreen(p, 20)) return p;
+        ctx.beginPath();
+        ctx.fillStyle = color;
+        ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        return p;
+    }
+
+    // ---- Switch orientation ----------------------------------------------------
+    // world.json has no yaw for switches, but the track export has each switch spline (same id)
+    // with start/end. The points ("toe", StartSpline1) are at start; the legs leave from end.
+    // Measured against the connected splines: right switch end1 = through, end2 = right branch;
+    // left switch end1 = left branch, end2 = through; 3-way end1 = left, end2 = through, end3 = right.
+    // SwitchState indexes those legs (state 0 = end1, 1 = end2, 2 = end3).
+    var showSwitchLegs = true;
+    try { showSwitchLegs = localStorage.getItem("raillink-switchlegs") !== "0"; } catch (e) {}
+    var SW_LEN = 1879;        // cm, through leg of every switch blueprint
+    var SW_DIV_ALONG = 1863;  // cm along the through direction where the branch ends
+    var SW_DIV_LAT = 185;     // cm sideways at the branch end
+    var SWITCH_LEGS = {
+        right: [{ name: "Through", side: 0 }, { name: "Diverging right", side: 1 }],
+        left: [{ name: "Diverging left", side: -1 }, { name: "Through", side: 0 }],
+        threeway: [{ name: "Left", side: -1 }, { name: "Through", side: 0 }, { name: "Right", side: 1 }]
+    };
+    var switchGeomCache = { src: null, map: null };
+
+    function switchKind(cls) {
+        var c = String(cls || "").toLowerCase();
+        if (/3way|threeway/.test(c)) return "threeway";
+        if (/left/.test(c)) return "left";
+        return "right";
+    }
+
+    function switchGeoms() {
+        if (!tracks || !tracks.tracks) return null;
+        if (switchGeomCache.src === tracks) return switchGeomCache.map;
+        var map = new Map();
+        tracks.tracks.forEach(function (t) {
+            if (!t || !t.switch || !t.id || !t.start || !t.end) return;
+            var dx = t.end.x - t.start.x;
+            var dy = t.end.y - t.start.y;
+            var len = Math.hypot(dx, dy);
+            if (!isFinite(len) || len < 100) return;
+            var kind = switchKind(t["class"]);
+            map.set(String(t.id), { id: t.id, x: t.start.x, y: t.start.y, fx: dx / len, fy: dy / len, len: len, kind: kind, legs: SWITCH_LEGS[kind],
+                connections: t.connections || {} });
+        });
+        switchGeomCache = { src: tracks, map: map };
+        return map;
+    }
+
+    function geomForSwitch(item) {
+        var g = switchGeoms();
+        if (!g || !item) return null;
+        return g.get(String(item.id)) || g.get(String(item.spline_id)) || null;
+    }
+
+    // Screen layout of one switch: toe at p0, unit vector u along the facing direction,
+    // right-hand screen vector r. Below a minimum length it is drawn as a schematic so it still reads when zoomed out.
+    function switchLayout(item, geo) {
+        var p0 = worldToScreen(geo.x, geo.y);
+        var p1 = worldToScreen(geo.x + geo.fx * geo.len, geo.y + geo.fy * geo.len);
+        var vx = p1.sx - p0.sx;
+        var vy = p1.sy - p0.sy;
+        var len = Math.hypot(vx, vy);
+        var ux = len > 0.5 ? vx / len : -geo.fx;
+        var uy = len > 0.5 ? vy / len : -geo.fy;
+        var minL = iconSize("switch") * 1.5 + 12;
+        var L = Math.max(len, minL);
+        var spread = 1 - Math.max(0, Math.min(1, (len - 12) / 28));  // 0 at true scale, 1 when tiny
+        var ratio = (SW_DIV_LAT / SW_DIV_ALONG) * (1 + spread * 1.8);
+        return { p0: p0, ux: ux, uy: uy, rx: -uy, ry: ux, L: L, ratio: ratio, trueLen: len };
+    }
+
+    function legPoint(lay, leg, u) {
+        // along the leg at fraction u (0 toe .. 1 end)
+        var along = leg.side === 0 ? lay.L * u : lay.L * (SW_DIV_ALONG / SW_LEN) * u;
+        var lat = leg.side === 0 ? 0 : leg.side * lay.ratio * lay.L * u * u;
+        return { sx: lay.p0.sx + lay.ux * along + lay.rx * lat, sy: lay.p0.sy + lay.uy * along + lay.ry * lat };
+    }
+
+    function strokeLeg(lay, leg) {
+        var a = legPoint(lay, leg, 0);
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        if (leg.side === 0) {
+            var e = legPoint(lay, leg, 1);
+            ctx.lineTo(e.sx, e.sy);
+        } else {
+            var c = legPoint(lay, { side: 0 }, 0.5 * (SW_DIV_ALONG / SW_LEN));
+            var e2 = legPoint(lay, leg, 1);
+            ctx.quadraticCurveTo(c.sx, c.sy, e2.sx, e2.sy);
+        }
+        ctx.stroke();
+    }
+
+    function drawSwitchLegs(item) {
+        var geo = geomForSwitch(item);
+        if (!geo) return;
+        var lay = switchLayout(item, geo);
+        if (!onScreen(lay.p0, lay.L + 30)) return;
+        var state = Number(item.state);
+        var active = isFinite(state) ? geo.legs[state] : null;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        // inactive legs: thin and dim
+        geo.legs.forEach(function (leg) {
+            if (leg === active) return;
+            ctx.strokeStyle = "rgba(14,20,16,0.7)";
+            ctx.lineWidth = 4;
+            strokeLeg(lay, leg);
+            ctx.strokeStyle = "rgba(150,150,140,0.75)";
+            ctx.lineWidth = 1.6;
+            strokeLeg(lay, leg);
+        });
+        // active leg: bright green with a dark halo and an arrowhead pointing away from the toe
+        if (active) {
+            ctx.strokeStyle = "rgba(10,16,12,0.9)";
+            ctx.lineWidth = 6;
+            strokeLeg(lay, active);
+            ctx.strokeStyle = "#5fe07a";
+            ctx.lineWidth = 3.4;
+            strokeLeg(lay, active);
+            var e = legPoint(lay, active, 1);
+            var dirx = lay.ux * (SW_DIV_ALONG / SW_LEN);
+            var diry = lay.uy * (SW_DIV_ALONG / SW_LEN);
+            if (active.side !== 0) {
+                dirx += lay.rx * active.side * lay.ratio * 2;
+                diry += lay.ry * active.side * lay.ratio * 2;
+            } else {
+                dirx = lay.ux;
+                diry = lay.uy;
+            }
+            var dl = Math.hypot(dirx, diry) || 1;
+            dirx /= dl;
+            diry /= dl;
+            var sz = 6;
+            ctx.beginPath();
+            ctx.moveTo(e.sx + dirx * sz * 0.9, e.sy + diry * sz * 0.9);
+            ctx.lineTo(e.sx - dirx * sz * 0.5 - diry * sz * 0.8, e.sy - diry * sz * 0.5 + dirx * sz * 0.8);
+            ctx.lineTo(e.sx - dirx * sz * 0.5 + diry * sz * 0.8, e.sy - diry * sz * 0.5 - dirx * sz * 0.8);
+            ctx.closePath();
+            ctx.fillStyle = "#5fe07a";
+            ctx.strokeStyle = "rgba(10,16,12,0.9)";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.fill();
+        }
+        // L / R letters at the branch tips once there is room for them
+        if (view.zoom >= 10) {
+            ctx.font = "bold 10px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            geo.legs.forEach(function (leg) {
+                if (leg.side === 0) return;
+                var tip = legPoint(lay, leg, 1);
+                var tx = tip.sx + lay.rx * leg.side * 8 + lay.ux * 3;
+                var ty = tip.sy + lay.ry * leg.side * 8 + lay.uy * 3;
+                var txt = leg.side < 0 ? "L" : "R";
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = "rgba(10,16,12,0.9)";
+                ctx.strokeText(txt, tx, ty);
+                ctx.fillStyle = leg === active ? "#5fe07a" : "#cfc9b8";
+                ctx.fillText(txt, tx, ty);
+            });
+        }
+    }
+
+    // Compass heading of the toe -> frog direction; north is screen-up.
+    function switchCompass(geo) {
+        var east = -geo.fx;
+        var north = geo.fy;
+        var deg = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360;
+        var names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        return names[Math.round(deg / 45) % 8] + " (" + Math.round(deg) + "\u00b0)";
+    }
+
+    function switchToeGroups() {
+        var world = shownWorld();
+        var list = (world && world.switches) || [];
+        var groups = [];
+        var seen = {};
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i];
+            if (!a || a.x == null || seen[a.id]) continue;
+            var group = [a];
+            for (var j = i + 1; j < list.length; j++) {
+                var b = list[j];
+                if (!b || b.x == null || seen[b.id]) continue;
+                if (Math.hypot(a.x - b.x, a.y - b.y) < 80) group.push(b);
+            }
+            if (group.length > 1) {
+                group.forEach(function (s) { seen[s.id] = true; });
+                groups.push(group);
+            }
+        }
+        return groups;
+    }
+
+    // At close zoom, slide coincident toe icons a short way along each switch's facing
+    // so both stands are visible. The leg geometry stays on the true toe.
+    function switchIconOffset(item) {
+        if (!item || view.zoom < 11) return { dx: 0, dy: 0 };
+        var groups = switchToeGroups();
+        var amount = Math.max(8, Math.min(16, 8 + (view.zoom - 11) * 3));
+        for (var g = 0; g < groups.length; g++) {
+            var group = groups[g];
+            var idx = -1;
+            for (var i = 0; i < group.length; i++) if (group[i].id === item.id) idx = i;
+            if (idx < 0) continue;
+            var geo = geomForSwitch(item);
+            if (geo) {
+                var p0 = worldToScreen(geo.x, geo.y);
+                var p1 = worldToScreen(geo.x + geo.fx * 200, geo.y + geo.fy * 200);
+                var vx = p1.sx - p0.sx;
+                var vy = p1.sy - p0.sy;
+                var len = Math.hypot(vx, vy) || 1;
+                return { dx: vx / len * amount, dy: vy / len * amount };
+            }
+            var ang = (idx / group.length) * Math.PI * 2;
+            return { dx: Math.cos(ang) * amount, dy: Math.sin(ang) * amount };
+        }
+        return { dx: 0, dy: 0 };
+    }
+
+    function switchIconPos(item) {
+        var p = worldToScreen(item.x, item.y);
+        var o = switchIconOffset(item);
+        return { sx: p.sx + o.dx, sy: p.sy + o.dy };
+    }
+
+    function distToSeg(px, py, ax, ay, bx, by) {
+        var vx = bx - ax;
+        var vy = by - ay;
+        var len2 = vx * vx + vy * vy;
+        var t = len2 < 1e-8 ? 0 : Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / len2));
+        return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+    }
+
+    function distToQuad(px, py, a, c, e) {
+        var best = Infinity;
+        var prev = a;
+        for (var i = 1; i <= 10; i++) {
+            var t = i / 10;
+            var u = 1 - t;
+            var qx = u * u * a.sx + 2 * u * t * c.sx + t * t * e.sx;
+            var qy = u * u * a.sy + 2 * u * t * c.sy + t * t * e.sy;
+            var d = distToSeg(px, py, prev.sx, prev.sy, qx, qy);
+            if (d < best) best = d;
+            prev = { sx: qx, sy: qy };
+        }
+        return best;
+    }
+
+    // Distance in CSS px from (sx, sy) to the drawn switch glyph (nudged icon + legs).
+    function switchHitDist(item, sx, sy) {
+        if (item.x == null || item.y == null) return Infinity;
+        var p = switchIconPos(item);
+        var best = Math.hypot(sx - p.sx, sy - p.sy);
+        if (!showSwitchLegs) return best;
+        var geo = geomForSwitch(item);
+        if (!geo) return best;
+        var lay = switchLayout(item, geo);
+        best = Math.min(best, Math.hypot(sx - lay.p0.sx, sy - lay.p0.sy));
+        geo.legs.forEach(function (leg) {
+            if (leg.side === 0) {
+                var e = legPoint(lay, leg, 1);
+                best = Math.min(best, distToSeg(sx, sy, lay.p0.sx, lay.p0.sy, e.sx, e.sy));
+            } else {
+                var c = legPoint(lay, { side: 0 }, 0.5 * (SW_DIV_ALONG / SW_LEN));
+                var e2 = legPoint(lay, leg, 1);
+                best = Math.min(best, distToQuad(sx, sy, lay.p0, c, e2));
+            }
+        });
+        return best;
+    }
+
+    function switchHitTol() {
+        return Math.max(8, iconSize("switch") / 2 + 3);
+    }
+
+    function drawSwitchHighlight(item, strong) {
+        var geo = geomForSwitch(item);
+        var p = switchIconPos(item);
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (strong && showSwitchLegs && geo) {
+            var lay = switchLayout(item, geo);
+            ctx.strokeStyle = "rgba(10, 16, 12, 0.85)";
+            ctx.lineWidth = 8;
+            geo.legs.forEach(function (leg) { strokeLeg(lay, leg); });
+            ctx.strokeStyle = "#fff4b0";
+            ctx.lineWidth = 3.6;
+            geo.legs.forEach(function (leg) { strokeLeg(lay, leg); });
+        }
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, iconSize("switch") / 2 + (strong ? 7 : 5), 0, Math.PI * 2);
+        ctx.strokeStyle = strong ? "#fff4b0" : "rgba(255, 244, 176, 0.55)";
+        ctx.lineWidth = strong ? 2.5 : 1.5;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function switchSummary(item) {
+        var geo = geomForSwitch(item);
+        var kind = "Switch";
+        var face = "";
+        var route = item.state == null ? "" : "state " + item.state;
+        if (geo) {
+            kind = geo.kind === "threeway" ? "3-way" : (geo.kind === "left" ? "Left-hand" : "Right-hand");
+            face = switchCompass(geo);
+            var st = Number(item.state);
+            if (isFinite(st) && geo.legs[st]) route = geo.legs[st].name;
+        }
+        return { kind: kind, face: face, route: route };
+    }
+
+    function hitLabel(hit) {
+        var item = hit.item;
+        if (hit.kind === "switch") {
+            var s = switchSummary(item);
+            return s.kind + (s.face ? " · " + s.face : "") + (s.route ? " · " + s.route : "");
+        }
+        if (hit.kind === "engine") return "Loco · " + (frameName(item, labelOf(item.type) || "engine")) + (item.number != null && item.number !== "" ? " " + item.number : "") + " · " + brakeText(item);
+        if (hit.kind === "car") return "Car · " + (customName(item) || labelOf(item.type) || gameLabel(item) || "freight") + " · " + brakeText(item);
+        if (hit.kind === "player") return "Player · " + (labelOf(item.name) || "player");
+        return (hit.kind === "industry" ? "Industry" : "Facility") + " · " + (labelOf(item.name || item.kind || item["class"]) || hit.kind);
+    }
+
+    var chooserEl = document.getElementById("chooser");
+    var chooserBody = document.getElementById("chooser-body");
+
+    function hideChooser() {
+        hoverHit = null;
+        chooserHits = null;
+        if (chooserEl) chooserEl.hidden = true;
+        if (chooserBody) chooserBody.textContent = "";
+    }
+
+    function placeChooser(clientX, clientY) {
+        if (!chooserEl) return;
+        var pad = 12;
+        var w = chooserEl.offsetWidth || 280;
+        var h = chooserEl.offsetHeight || 160;
+        var vw = window.innerWidth || view.w;
+        var vh = window.innerHeight || (view.h + 48);
+        var left = Math.max(pad, Math.min((clientX || pad) + 12, vw - w - pad));
+        var top = Math.max(56, Math.min((clientY || 56) + 12, vh - h - pad));
+        chooserEl.style.left = left + "px";
+        chooserEl.style.top = top + "px";
+        chooserEl.style.right = "auto";
+    }
+
+    function openChooser(hits, ev) {
+        if (!chooserEl || !chooserBody) return openHit(hits[0]);
+        chooserHits = hits;
+        hoverHit = null;
+        panel.hidden = true;
+        selection = null;
+        chooserBody.textContent = "";
+        hits.forEach(function (hit) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "pick";
+            var title = document.createElement("strong");
+            var detail = document.createElement("span");
+            if (hit.kind === "switch") {
+                var s = switchSummary(hit.item);
+                title.textContent = s.kind;
+                detail.textContent = (s.face ? s.face + " · " : "") + s.route;
+            } else if (hit.kind === "engine" || hit.kind === "car") {
+                var cn = customName(hit.item);
+                title.textContent = (hit.kind === "engine" ? "Loco · " + frameName(hit.item, labelOf(hit.item.type) || "engine") + (hit.item.number != null && hit.item.number !== "" ? " " + hit.item.number : "")
+                    : "Car · " + (cn || labelOf(hit.item.type) || gameLabel(hit.item) || "freight"));
+                detail.textContent = brakeText(hit.item) + (cn && gameLabel(hit.item) ? " · game: " + gameLabel(hit.item) : "");
+            } else {
+                title.textContent = hitLabel(hit);
+                detail.textContent = "";
+            }
+            btn.appendChild(title);
+            if (detail.textContent) btn.appendChild(detail);
+            btn.addEventListener("mouseenter", function () {
+                hoverHit = hit;
+                dirty = true;
+                draw();
+            });
+            btn.addEventListener("mouseleave", function () {
+                if (hoverHit === hit) hoverHit = null;
+                dirty = true;
+                draw();
+            });
+            btn.addEventListener("click", function () {
+                hideChooser();
+                openHit(hit);
+            });
+            chooserBody.appendChild(btn);
+        });
+        chooserEl.hidden = false;
+        placeChooser(ev && ev.clientX, ev && ev.clientY);
+        dirty = true;
+        draw();
+    }
+
+    function openHit(hit) {
+        if (!hit) return;
+        hit.item.kind = hit.kind;
+        if (hit.kind === "switch") openSwitch(hit.item);
+        else if (hit.kind === "engine") openEngine(hit.item);
+        else if (hit.kind === "car") openCar(hit.item);
+        else if (hit.kind === "industry") openIndustry(hit.item);
+        else if (hit.kind === "facility") openInfo(labelOf(hit.item.kind || hit.item["class"]) || "Facility", hit.item);
+        else openInfo(labelOf(hit.item.name) || "Player", hit.item);
+    }
+
+    function collectHits(sx, sy) {
+        var world = shownWorld();
+        if (!world) return [];
+        var hits = [];
+        var switchTol = switchHitTol();
+        (world.switches || []).forEach(function (item) {
+            var d = switchHitDist(item, sx, sy);
+            if (d <= switchTol) hits.push({ kind: "switch", item: item, d: d });
+        });
+        (world.frames || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            var kind = item.loco ? "engine" : "car";
+            var r = hitRadius(item.loco ? "loco" : "car", item.loco ? 14 : 9);
+            var d = Math.hypot(p.sx - sx, p.sy - sy);
+            if (d <= r) hits.push({ kind: kind, item: item, d: d });
+        });
+        hits.sort(function (a, b) { return a.d - b.d; });
+        return hits;
+    }
+
+    function drawMarkers() {
+        var world = shownWorld();
+        if (!world) return;
+        (world.industries || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 40)) return;
+            if (!drawIcon(markerKey(item), "industry", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#7d9a6a", 5);
+        });
+        dedupedFacilities(world).forEach(function (item) {
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 40)) return;
+            if (!drawIcon(markerKey(item), "facility", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#6a8caf", 4);
+        });
+        (world.turntables || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 40)) return;
+            if (!drawIcon("turntable", "turntable", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#9a8f6a", 5);
+        });
+        if (showSwitchLegs) {
+            (world.switches || []).forEach(function (item) {
+                if (item.x == null || item.y == null) return;
+                try { drawSwitchLegs(item); } catch (e) {}
+            });
+        }
+        // Cars first so locomotives are drawn on top of them.
+        (world.frames || []).filter(function (f) { return !f.loco; }).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 30)) return;
+            var h = sideHeading(item);
+            var key = /box|covered|reefer|stock/i.test(String(item.type || "") + " " + String(item["class"] || "")) ? "boxcar" : "wagon";
+            var bt = activeTint(item);
+            if (bt && iconChoice !== "dots") brakeHalo(p.sx, p.sy, iconSize("car") / 2 + 2, bt);
+            if (!drawIcon(key, "car", p.sx, p.sy, h.rot, h.flip, bt)) {
+                if (bt) brakeHalo(p.sx, p.sy, 5.5, bt);
+                dot(item.x, item.y, bt ? mixHex("#8aa0a8", bt) : "#8aa0a8", 3);
+            }
+        });
+        (world.frames || []).filter(function (f) { return f.loco; }).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 30)) return;
+            if (iconChoice !== "dots") {
+                // the Settings loco colour stays visible as a ring behind the icon
+                var r = iconSize("loco") / 2 + 1;
+                ctx.beginPath();
+                ctx.fillStyle = colorWithAlpha(colors.locos, 0.35);
+                ctx.strokeStyle = colors.locos;
+                ctx.lineWidth = 2;
+                ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+            }
+            var h = sideHeading(item);
+            var lt = activeTint(item);
+            if (lt && iconChoice !== "dots") brakeHalo(p.sx, p.sy, iconSize("loco") / 2 + 4, lt);
+            if (!drawIcon("locomotive", "loco", p.sx, p.sy, h.rot, h.flip, lt)) {
+                if (lt) brakeHalo(p.sx, p.sy, 9, lt);
+                ctx.beginPath();
+                ctx.fillStyle = lt ? mixHex(colors.locos, lt) : colors.locos;
+                ctx.arc(p.sx, p.sy, 6, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        });
+        (world.switches || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = switchIconPos(item);
+            if (!onScreen(p, 20)) return;
+            var size = iconSize("switch");
+            if (drawIcon("switch", "switch", p.sx, p.sy, 0, false)) {
+                // small dot in the Settings switch colour (the route itself is drawn by drawSwitchLegs)
+                var dr = Math.max(2.5, size * 0.17);
+                var dx = p.sx + size * 0.32;
+                var dy = p.sy - size * 0.32;
+                ctx.beginPath();
+                ctx.arc(dx, dy, dr + 1, 0, Math.PI * 2);
+                ctx.fillStyle = "rgba(20,26,22,0.9)";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+                ctx.fillStyle = colors.switches;
+                ctx.fill();
+                return;
+            }
+            ctx.save();
+            ctx.translate(p.sx, p.sy);
+            ctx.rotate(Math.PI / 4);
+            ctx.fillStyle = colors.switches;
+            ctx.fillRect(-5, -5, 10, 10);
+            ctx.restore();
+        });
+        (world.players || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            if (!onScreen(p, 30)) return;
+            var yaw = Number(item.yaw) || 0;
+            var rad = yaw * Math.PI / 180;
+            var dx = -Math.cos(rad);
+            var dy = -Math.sin(rad);
+            // the arrow icon points up; rotate it clockwise from up to the nose direction
+            if (drawIcon("player", "player", p.sx, p.sy, Math.atan2(dx, -dy), false)) return;
+            ctx.beginPath();
+            ctx.fillStyle = "#f4f1ea";
+            ctx.arc(p.sx, p.sy, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.strokeStyle = "#f4f1ea";
+            ctx.lineWidth = 2;
+            ctx.moveTo(p.sx, p.sy);
+            ctx.lineTo(p.sx + dx * 14, p.sy + dy * 14);
+            ctx.stroke();
+        });
+        function ringFrame(hit, strong) {
+            if (!hit.item || hit.item.x == null) return;
+            var fp = worldToScreen(hit.item.x, hit.item.y);
+            ctx.beginPath();
+            ctx.arc(fp.sx, fp.sy, iconSize(hit.kind === "engine" ? "loco" : "car") / 2 + (strong ? 8 : 5), 0, Math.PI * 2);
+            ctx.strokeStyle = strong ? "#fff4b0" : "rgba(255, 244, 176, 0.55)";
+            ctx.lineWidth = strong ? 2.5 : 1.5;
+            ctx.stroke();
+        }
+        if (chooserHits) {
+            chooserHits.forEach(function (hit) {
+                var strong = !!(hoverHit && hoverHit.item && hoverHit.item.id === hit.item.id);
+                if (hit.kind === "switch") drawSwitchHighlight(hit.item, strong);
+                else if (hit.kind === "engine" || hit.kind === "car") ringFrame(hit, strong);
+            });
+        } else if (hoverHit && hoverHit.kind === "switch") {
+            drawSwitchHighlight(hoverHit.item, true);
+        }
+        if (selection && selection.x != null) {
+            var s = selection.kind === "switch" ? switchIconPos(selection) : worldToScreen(selection.x, selection.y);
+            ctx.beginPath();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.5;
+            ctx.arc(s.sx, s.sy, iconChoice === "dots" ? 12 : Math.max(12, iconSize(selection.kind === "switch" ? "switch" : "industry") / 2 + 5), 0, Math.PI * 2);
+            ctx.stroke();
+        }
+    }
+
+    // Menu and grace snapshots carry empty lists. Keep drawing the last live
+    // markers for the same level so they do not blink out at every load.
+    function shownWorld() {
+        if (world && (world.in_menu || world.grace) && lastLive && (!world.level || world.level === lastLive.level)) return lastLive;
+        return world;
+    }
+
+    // One synchronous pass: nothing is awaited between the clear and the last stroke,
+    // and each stage is isolated so a throw in one cannot leave the rest blank.
+    function draw() {
+        if (!dirty) return;
+        dirty = false;
+        ctx.clearRect(0, 0, view.w, view.h);
+        ctx.fillStyle = "#1c241c";
+        ctx.fillRect(0, 0, view.w, view.h);
+        var failed = null;
+        [drawTiles, drawTracks, drawMarkers].forEach(function (stage) {
+            ctx.save();
+            try { stage(); } catch (e) { failed = e; }
+            ctx.restore();
+        });
+        if (failed) setStatus("Map draw failed: " + failed.message);
+    }
+
+    function features() {
+        return (world && world.features) || {};
+    }
+
+    function canCommand() {
+        return world && world.host !== false && !world.in_menu && !world.grace && liveOk();
+    }
+
+    function nearest(list, sx, sy, limit) {
+        var best = null;
+        var bestD = limit;
+        (list || []).forEach(function (item) {
+            if (item.x == null || item.y == null) return;
+            var p = worldToScreen(item.x, item.y);
+            var d = Math.hypot(p.sx - sx, p.sy - sy);
+            if (d < bestD) {
+                best = item;
+                bestD = d;
+            }
+        });
+        return best;
+    }
+
+    function hitAt(sx, sy) {
+        var hits = collectHits(sx, sy);
+        var switches = hits.filter(function (h) { return h.kind === "switch"; });
+        // Rolling stock: the nearest one wins; others only join when they sit within 6 px of it (stacked cars).
+        var rolling = hits.filter(function (h) { return h.kind === "engine" || h.kind === "car"; });
+        if (rolling.length) {
+            var best = rolling[0].d;
+            rolling = rolling.filter(function (h) { return h.d <= best + 6; }).slice(0, 10);
+        }
+        if (switches.length + rolling.length > 1) {
+            return { many: switches.concat(rolling).sort(function (a, b) { return a.d - b.d; }) };
+        }
+        if (switches.length === 1) return switches[0];
+        if (rolling.length === 1) return rolling[0];
+        var found = nearest(world && world.players, sx, sy, hitRadius("player", 14));
+        if (found) return { kind: "player", item: found };
+        found = nearest(world && world.industries, sx, sy, hitRadius("industry", 12));
+        if (found) return { kind: "industry", item: found };
+        found = nearest(world && world.facilities, sx, sy, hitRadius("facility", 12));
+        if (found) return { kind: "facility", item: found };
+        return null;
+    }
+
+    function addRow(parent, name, value) {
+        var row = document.createElement("div");
+        row.className = "row";
+        var a = document.createElement("span");
+        var b = document.createElement("span");
+        a.textContent = name;
+        b.textContent = value == null || value === "" ? "—" : String(value);
+        row.appendChild(a);
+        row.appendChild(b);
+        parent.appendChild(row);
+        return b;
+    }
+
+    var brakeRowEl = null;  // value span of the open car/loco "Brake" row, kept live by refreshSelection
+    var suppliesEl = null;  // container of the supply bars, rebuilt by refreshSelection
+
+    function fmtAmt(v) {
+        var n = Number(v);
+        if (!isFinite(n)) return "—";
+        return Math.abs(n) >= 100 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+    }
+
+    // Level bar: label, filled track, "cur / max (NN%)". Red under 15%. A missing value is a dash with no bar.
+    function addBar(parent, label, cur, max) {
+        var row = document.createElement("div");
+        row.className = "bar-row";
+        var head = document.createElement("div");
+        head.className = "bar-head";
+        var a = document.createElement("span");
+        var b = document.createElement("span");
+        a.textContent = label;
+        var c = cur == null ? NaN : Number(cur);
+        var m = max == null ? NaN : Number(max);
+        var track = document.createElement("div");
+        track.className = "bar";
+        var fill = document.createElement("i");
+        track.appendChild(fill);
+        if (!isFinite(c)) {
+            b.textContent = "—";
+            fill.style.width = "0%";
+        } else if (isFinite(m) && m > 0) {
+            var pct = Math.max(0, Math.min(1, c / m));
+            b.textContent = fmtAmt(c) + " / " + fmtAmt(m) + " (" + Math.round(pct * 100) + "%)";
+            fill.style.width = Math.round(pct * 100) + "%";
+            if (pct < 0.15) row.className += " low";
+        } else {
+            b.textContent = fmtAmt(c);
+            fill.style.width = "0%";
+        }
+        head.appendChild(a);
+        head.appendChild(b);
+        row.appendChild(head);
+        row.appendChild(track);
+        parent.appendChild(row);
+        return row;
+    }
+
+    // The tender that belongs to a loco: a coupled tender frame first, then a tender frame parked right next to it,
+    // then the loco's own tender component. Returns { data, via } or null.
+    function tenderFor(item) {
+        var w = shownWorld();
+        var frames = (w && w.frames) || [];
+        function isTenderFrame(f) { return f && (f.is_tender || /tender/i.test(String(f.type || "") + " " + String(f["class"] || ""))); }
+        var linked = null;
+        [item.coupled_front, item.coupled_rear].forEach(function (id) {
+            if (!id || linked) return;
+            for (var i = 0; i < frames.length; i++) if (frames[i].id === id && isTenderFrame(frames[i])) linked = frames[i];
+        });
+        if (!linked && item.loco) {
+            var bestD = 1500;
+            frames.forEach(function (f) {
+                if (f === item || !isTenderFrame(f) || f.x == null || item.x == null) return;
+                var d = Math.hypot(f.x - item.x, f.y - item.y);
+                if (d < bestD) { bestD = d; linked = f; }
+            });
+        }
+        if (linked && linked.tender) return { data: linked.tender, via: "tender car " + (frameName(linked, linked.type) || "") };
+        if (item.tender) return { data: item.tender, via: "on loco" };
+        return null;
+    }
+
+    function fuelWord(item) {
+        var t = Number(item.fuel_type);
+        if (t === 1) return "Coal";
+        if (t === 2) return "Firewood";
+        return "";
+    }
+
+    // Sand, water and fuel for a loco (or a tender car) into container el. Missing fields show dashes.
+    function renderSupplies(item, el) {
+        el.textContent = "";
+        var h = document.createElement("h3");
+        h.textContent = "Supplies";
+        el.appendChild(h);
+        var boiler = item.boiler || {};
+        var fuelLabel = fuelWord(item);
+        if (item.loco) {
+            addBar(el, "Sand", item.sand && item.sand.amount, item.sand && item.sand.max);
+            addBar(el, "Boiler water", boiler.water, boiler.water_max);
+            addBar(el, "Firebox fuel" + (fuelLabel ? " (" + fuelLabel + ")" : ""), boiler.fuel, boiler.fuel_max);
+        } else if (item.sand) {
+            addBar(el, "Sand", item.sand.amount, item.sand.max);
+        }
+        var tender = item.loco ? tenderFor(item) : (item.tender ? { data: item.tender, via: "this car" } : null);
+        var td = tender ? tender.data : {};
+        // A tank engine has no tender: once the export carries the new fields, hide the empty tender rows.
+        var newExport = Object.prototype.hasOwnProperty.call(item, "is_tender");
+        if (tender || !newExport) {
+            addBar(el, "Tender water", td.water, td.water_max);
+            addBar(el, "Tender fuel" + (fuelLabel ? " (" + fuelLabel + ")" : ""), td.fuel, td.fuel_max);
+        }
+        var note = document.createElement("p");
+        note.className = "note small";
+        note.textContent = tender ? "Tender: " + tender.via + ". Amounts are in game units." : (item.loco ? (newExport ? "No tender (tank engine). Amounts are in game units." : "No tender data yet. Amounts are in game units.") : "Amounts are in game units.");
+        el.appendChild(note);
+    }
+
+    // Name row with a pencil: edit, save, clear back to the game name.
+    function addNameRow(item, reopen) {
+        var wrap = document.createElement("div");
+        wrap.className = "name-block";
+        function view() {
+            wrap.textContent = "";
+            var row = document.createElement("div");
+            row.className = "row";
+            var a = document.createElement("span");
+            a.textContent = "Name";
+            var b = document.createElement("span");
+            b.textContent = frameName(item, "—") || "—";
+            var pencil = document.createElement("button");
+            pencil.type = "button";
+            pencil.className = "icon-btn";
+            pencil.textContent = "\u270E";
+            pencil.title = namesState === "ok" ? "Edit name" : "Name editing needs the map server restarted (map.bat)";
+            pencil.setAttribute("aria-label", "Edit name");
+            pencil.disabled = namesState !== "ok";
+            pencil.addEventListener("click", edit);
+            b.appendChild(pencil);
+            row.appendChild(a);
+            row.appendChild(b);
+            wrap.appendChild(row);
+            if (customName(item)) {
+                var g = document.createElement("div");
+                g.className = "game-name";
+                g.textContent = "Game name: " + (gameLabel(item) || "—");
+                wrap.appendChild(g);
+            }
+            if (namesState === "off") {
+                var off = document.createElement("div");
+                off.className = "game-name";
+                off.textContent = "Restart map.bat to turn on name editing.";
+                wrap.appendChild(off);
+            }
+        }
+        function edit() {
+            wrap.textContent = "";
+            var box = document.createElement("div");
+            box.className = "name-edit";
+            var input = document.createElement("input");
+            input.type = "text";
+            input.maxLength = 40;
+            input.value = customName(item) || gameLabel(item);
+            input.placeholder = gameLabel(item) || "Name";
+            var msg = document.createElement("div");
+            msg.className = "game-name";
+            msg.textContent = "Up to 40 characters. Saved on this PC only; the game keeps its own name.";
+            var actions = document.createElement("div");
+            actions.className = "actions";
+            function mk(text, fn) {
+                var btn = document.createElement("button");
+                btn.type = "button";
+                btn.textContent = text;
+                btn.addEventListener("click", fn);
+                actions.appendChild(btn);
+                return btn;
+            }
+            function commit(text) {
+                msg.textContent = "Saving…";
+                saveName(item, text).then(function () { reopen(item); }).catch(function (e) { msg.textContent = "Not saved: " + e.message; });
+            }
+            mk("Save", function () { commit(input.value); });
+            mk("Use game name", function () { commit(""); });
+            mk("Cancel", function () { view(); });
+            input.addEventListener("keydown", function (ev) {
+                if (ev.key === "Enter") commit(input.value);
+                else if (ev.key === "Escape") view();
+            });
+            box.appendChild(input);
+            box.appendChild(actions);
+            box.appendChild(msg);
+            wrap.appendChild(box);
+            if (input.focus) input.focus();
+        }
+        view();
+        panelBody.appendChild(wrap);
+        return wrap;
+    }
+
+    function clearPanel() {
+        hideChooser();
+        panel.hidden = true;
+        panelBody.textContent = "";
+        selection = null;
+        dirty = true;
+    }
+
+    function showPanel(title) {
+        brakeRowEl = null;
+        suppliesEl = null;
+        hideChooser();
+        panel.hidden = false;
+        panelTitle.textContent = title;
+        panelBody.textContent = "";
+    }
+
+    async function sendCommand(cmd, args) {
+        if (!canCommand()) {
+            setHint("Commands wait until you are hosting a loaded world.");
+            return;
+        }
+        var res = await fetch("/api/command", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cmd: cmd, args: args }),
+        });
+        var body = await res.json();
+        if (!res.ok) {
+            setHint(body.error || "Command was refused.");
+            return;
+        }
+        pending = {
+            id: body.id,
+            cmd: cmd,
+            boot: world && world.boot_id,
+            until: Date.now() + 4000,
+        };
+        setHint("Sent " + cmd + " id " + body.id + ".");
+    }
+
+    function slider(parent, name, min, max, step, value, onCommit) {
+        var label = document.createElement("label");
+        label.className = "slider";
+        var cap = document.createElement("span");
+        cap.textContent = name;
+        var input = document.createElement("input");
+        input.type = "range";
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.value = String(value == null ? 0 : value);
+        var num = document.createElement("span");
+        num.textContent = input.value;
+        input.addEventListener("input", function () { num.textContent = input.value; });
+        input.addEventListener("change", function () { onCommit(Number(input.value)); });
+        label.appendChild(cap);
+        label.appendChild(input);
+        label.appendChild(num);
+        parent.appendChild(label);
+    }
+
+    function openSwitch(item) {
+        selection = item;
+        showPanel(labelOf(item.class) || "Switch");
+        var geo = geomForSwitch(item);
+        var state = Number(item.state);
+        if (geo) {
+            var handed = geo.kind === "threeway" ? "3-way" : (geo.kind === "left" ? "Left-hand" : "Right-hand");
+            addRow(panelBody, "Type", handed);
+            addRow(panelBody, "Points face", switchCompass(geo));
+            var divs = geo.legs.filter(function (l) { return l.side !== 0; }).map(function (l) { return l.side < 0 ? "left" : "right"; });
+            addRow(panelBody, "Branch side", divs.join(" + "));
+            var now = isFinite(state) ? geo.legs[state] : null;
+            addRow(panelBody, "Set to", now ? now.name : "unknown (state " + item.state + ")");
+            geo.legs.forEach(function (leg, i) {
+                var key = i === 0 ? "start1" : "end" + i;
+                var link = geo.connections["end" + (i + 1)];
+                addRow(panelBody, "State " + i, leg.name + (link ? "" : " (not connected)"));
+            });
+        } else {
+            addRow(panelBody, "Orientation", "waiting for track data");
+        }
+        addRow(panelBody, "State", item.state);
+        addRow(panelBody, "Max", item.max_state);
+        var next = 0;
+        if (item.state != null && item.max_state != null) {
+            next = (Number(item.state) + 1) % (Number(item.max_state) + 1);
+        } else if (Number(item.state) === 0) {
+            next = 1;
+        }
+        var btn = document.createElement("button");
+        btn.type = "button";
+        var nextLeg = geo && geo.legs[next];
+        btn.textContent = "Set state " + next + (nextLeg ? " (" + nextLeg.name + ")" : "");
+        btn.disabled = !canCommand() || features().switches === false;
+        btn.addEventListener("click", function () {
+            sendCommand("switch", { id: item.id, state: next });
+        });
+        var actions = document.createElement("div");
+        actions.className = "actions";
+        actions.appendChild(btn);
+        panelBody.appendChild(actions);
+        dirty = true;
+    }
+
+    function openEngine(item) {
+        selection = item;
+        showPanel(frameName(item, labelOf(item.class) || "Locomotive"));
+        addNameRow(item, openEngine);
+        brakeRowEl = addRow(panelBody, "Brake applied", Math.round(brakeFrac(item) * 100) + "%");
+        addRow(panelBody, "Number", item.number);
+        addRow(panelBody, "Type", item.type || item.class);
+        addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
+        if (item.boiler) {
+            addRow(panelBody, "Boiler", item.boiler.pressure == null ? null : Number(item.boiler.pressure).toFixed(1));
+        }
+        suppliesEl = document.createElement("div");
+        suppliesEl.className = "supplies";
+        panelBody.appendChild(suppliesEl);
+        renderSupplies(item, suppliesEl);
+        var enabled = canCommand() && features().engines !== false;
+        slider(panelBody, "Regulator", 0, 1, 0.05, item.regulator, function (v) {
+            sendCommand("engine_control", { id: item.id, control: "regulator", value: v });
+        });
+        slider(panelBody, "Brake", 0, 1, 0.05, item.brake, function (v) {
+            sendCommand("engine_control", { id: item.id, control: "brake", value: v });
+        });
+        slider(panelBody, "Reverser", -1, 1, 0.05, item.reverser, function (v) {
+            sendCommand("engine_control", { id: item.id, control: "reverser", value: v });
+        });
+        slider(panelBody, "Whistle", 0, 1, 0.05, item.whistle, function (v) {
+            sendCommand("engine_control", { id: item.id, control: "whistle", value: v });
+        });
+        if (!enabled) {
+            panelBody.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
+            var note = document.createElement("p");
+            note.className = "note";
+            note.textContent = "Controls are off until this process is the host in a loaded world.";
+            panelBody.appendChild(note);
+        }
+        dirty = true;
+    }
+
+    function openCar(item) {
+        selection = item;
+        showPanel(frameName(item, labelOf(item.type) || "Car"));
+        addNameRow(item, openCar);
+        brakeRowEl = addRow(panelBody, "Brake", Math.round(brakeFrac(item) * 100) + "%");
+        addRow(panelBody, "Number", item.number);
+        addRow(panelBody, "Type", labelOf(item.type || item.class));
+        addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
+        if (item.freight_type) addRow(panelBody, "Freight", labelOf(item.freight_type) + (item.freight_amount != null ? " (" + item.freight_amount + ")" : ""));
+        if (item.is_tender || item.tender || /tender/i.test(String(item.type || ""))) {
+            suppliesEl = document.createElement("div");
+            suppliesEl.className = "supplies";
+            panelBody.appendChild(suppliesEl);
+            renderSupplies(item, suppliesEl);
+        }
+        var note = document.createElement("p");
+        note.className = "note";
+        note.textContent = "Brake is the car's brake value (0-100%). Shown on the map only.";
+        panelBody.appendChild(note);
+        dirty = true;
+    }
+
+    function openInfo(title, item, extra) {
+        selection = item;
+        showPanel(title);
+        addRow(panelBody, "Name", labelOf(item.name));
+        addRow(panelBody, "Class", labelOf(item.class || item.type || item.kind));
+        if (extra) extra();
+        var note = document.createElement("p");
+        note.className = "note";
+        note.textContent = "Shown on the map only. Crane and chute controls are not available.";
+        panelBody.appendChild(note);
+        dirty = true;
+    }
+
+    function openIndustry(item) {
+        openInfo(labelOf(item.name) || "Industry", item, function () {
+            (item.storages || []).forEach(function (store) {
+                addRow(panelBody, labelOf(store.role || store.type || "storage"), store.amount);
+            });
+            if (item.cranes && item.cranes.length) addRow(panelBody, "Cranes", item.cranes.length);
+        });
+    }
+
+    function playerZ() {
+        var players = world && world.players || [];
+        if (!players.length || players[0].z == null) return 0;
+        return Number(players[0].z);
+    }
+
+    function applyFollow() {
+        var players = world && world.players || [];
+        if (!follow || drag || !players.length || players[0].x == null) return;
+        view.cx = Number(players[0].x);
+        view.cy = Number(players[0].y);
+        dirty = true;
+    }
+
+    function describeWorld() {
+        if (!world) {
+            setStatus("Waiting for world.json");
+            if (waitReason === "stale") setHint("The last snapshot is not live. Start Railroads Online and load a world. Closing this page leaves the game alone.");
+            else setHint("Start Railroads Online and load a world. Closing this page leaves the game alone.");
+            return;
+        }
+        if (world.in_menu) {
+            setStatus("In the menu");
+            setHint("Waiting for a loaded world.");
+            return;
+        }
+        if (world.grace) {
+            setStatus((world.level || "World") + " is loading");
+            setHint("The map fills in after the grace period.");
+            return;
+        }
+        var players = (world.players || []).length;
+        var frames = (world.frames || []).length;
+        var host = world.host === false ? "client" : "host";
+        var ground = activeGround();
+        var groundName = groundLabel(ground);
+        setStatus((world.level || "World") + " · " + host + " · seq " + world.seq + " · " + frames + " frames · " + players + " players" + (liveOk() ? "" : " \u00b7 not live") + (groundName ? " · " + groundName : ""));
+        if (teleportMode) setHint("Teleport mode. Click the map. The game adds 500 to Z.");
+        else if (!ground && groundChoice !== "none") {
+            if (gameManifestState === "missing") setHint("Game map tiles are missing from RRMap\\art\\game. Tracks are from the live world. See HANDOFF.md to rebuild them.");
+            else if (gameManifestState === "loading") setHint("Loading the game map images.");
+            else setHint((world.level || "This world") + " has no game map image. Tracks are from the live world. Drag to pan.");
+        }
+        else setHint("Click a switch or a locomotive. Drag to pan. Scroll to zoom.");
+    }
+
+    // Healthy unless a streak of bad polls is stale or has lasted past SOFT_WAIT_MS.
+    function liveOk() {
+        if (!failSince) return true;
+        if (waitReason === "stale") return false;
+        return Date.now() - failSince < SOFT_WAIT_MS;
+    }
+
+    function updateOverlay() {
+        if (!staleEl) return;
+        var text = "";
+        if (!liveOk()) {
+            if (waitReason === "stale") text = "The game has stopped exporting. Showing the last map. Restart the game if this stays.";
+            else text = "Waiting for world.json. Showing the last map.";
+        }
+        staleEl.textContent = text;
+        staleEl.hidden = !text;
+    }
+
+    // A missing, torn, stale or failed poll never clears the drawing.
+    function noteFail(reason) {
+        if (!failSince) failSince = Date.now();
+        waitReason = reason || "missing";
+        describeWorld();
+        updateOverlay();
+    }
+
+    async function pollWorld() {
+        if (worldBusy) return;
+        worldBusy = true;
+        try {
+            var res = await fetch("/api/world", { cache: "no-store" });
+            var body = await res.json();
+            if (!res.ok || !body || body.waiting) {
+                noteFail(body && body.reason);
+                return;
+            }
+            failSince = 0;
+            waitReason = "ok";
+            world = body;
+            if (!body.in_menu && !body.grace) lastLive = body;
+            if (world.level && tracks && tracks.level && tracks.level !== world.level) {
+                tracks = null;
+                trackKey = "";
+            }
+            applyFollow();
+            describeWorld();
+            if (selection && selection.id) refreshSelection();
+            updateOverlay();
+            dirty = true;
+            draw();
+        } catch (e) {
+            noteFail("missing");
+        } finally {
+            worldBusy = false;
+        }
+    }
+
+    function refreshSelection() {
+        if (!selection || !world || !selection.kind) return;
+        if (panel.contains(document.activeElement)) return;
+        var lists = {
+            switch: world.switches,
+            engine: world.frames,
+            car: world.frames,
+            industry: world.industries,
+            facility: world.facilities,
+            player: world.players,
+        };
+        var list = lists[selection.kind] || [];
+        var fresh = null;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].id === selection.id) fresh = list[i];
+        }
+        if (!fresh) return;
+        selection.x = fresh.x;
+        selection.y = fresh.y;
+        if ((selection.kind === "engine" || selection.kind === "car") && brakeRowEl) {
+            selection.brake = fresh.brake;
+            brakeRowEl.textContent = Math.round(brakeFrac(fresh) * 100) + "%";
+            if (suppliesEl) {
+                try { renderSupplies(fresh, suppliesEl); } catch (e) {}
+            }
+        }
+        if (selection.kind === "switch" && fresh.state !== selection.state) {
+            fresh.kind = "switch";
+            openSwitch(fresh);
+        }
+        dirty = true;
+    }
+
+    async function pollTracks() {
+        if (tracksBusy) return;
+        tracksBusy = true;
+        try {
+            var res = await fetch("/api/tracks", { cache: "no-store" });
+            var body = await res.json();
+            if (!res.ok || !body || body.waiting || !Array.isArray(body.tracks)) return;
+            // seq restarts at 1 on every game boot, so the key needs boot_id too.
+            var key = String(body.boot_id) + ":" + String(body.seq);
+            if (key === trackKey) return;
+            trackKey = key;
+            var have = tracks && tracks.tracks && tracks.tracks.length;
+            // An empty list from a menu or grace export must not erase the drawn track of the same level.
+            if (!body.tracks.length && have && (!body.level || !tracks.level || body.level === tracks.level)) return;
+            tracks = body;
+            dirty = true;
+            draw();
+        } catch (e) {
+        } finally {
+            tracksBusy = false;
+        }
+    }
+
+    async function pollEvents() {
+        var res = await fetch("/api/events?after=" + lastEventSeq, { cache: "no-store" });
+        var body = await res.json();
+        (body.events || []).forEach(function (ev) {
+            if (Number(ev.seq) > lastEventSeq) lastEventSeq = Number(ev.seq);
+            if (!pending || ev.type !== "ack" || Number(ev.id) !== pending.id) return;
+            if (pending.boot && ev.boot_id && ev.boot_id !== pending.boot) return;
+            setHint((ev.ok ? "Ok" : "Failed") + ": " + (ev.msg || ev.cmd));
+            pending = null;
+        });
+        if (pending && Date.now() > pending.until) {
+            setHint("No ack yet for " + pending.cmd + ".");
+            pending = null;
+        }
+    }
+
+    function clickMap(ev) {
+        var rect = canvas.getBoundingClientRect();
+        var sx = ev.clientX - rect.left;
+        var sy = ev.clientY - rect.top;
+        if (teleportMode) {
+            hideChooser();
+            var spot = screenToWorld(sx, sy);
+            sendCommand("teleport", { x: spot.x, y: spot.y, z: playerZ() });
+            return;
+        }
+        if (!world) return;
+        var hit = hitAt(sx, sy);
+        if (!hit) {
+            clearPanel();
+            return;
+        }
+        if (hit.many) {
+            openChooser(hit.many, ev);
+            return;
+        }
+        hideChooser();
+        openHit(hit);
+    }
+
+    canvas.addEventListener("pointerdown", function (ev) {
+        drag = { x: ev.clientX, y: ev.clientY, cx: view.cx, cy: view.cy, moved: false };
+        canvas.setPointerCapture(ev.pointerId);
+    });
+    canvas.addEventListener("pointermove", function (ev) {
+        if (!drag) return;
+        var dx = ev.clientX - drag.x;
+        var dy = ev.clientY - drag.y;
+        if (Math.hypot(dx, dy) > 4) drag.moved = true;
+        if (!drag.moved) return;
+        follow = false;
+        followBtn.setAttribute("aria-pressed", "false");
+        var shifted = screenToWorld(view.w / 2 - dx, view.h / 2 - dy, drag.cx, drag.cy);
+        var origin = screenToWorld(view.w / 2, view.h / 2, drag.cx, drag.cy);
+        view.cx = drag.cx + (shifted.x - origin.x);
+        view.cy = drag.cy + (shifted.y - origin.y);
+        dirty = true;
+        draw();
+    });
+    var hoverTipAt = 0;
+    canvas.addEventListener("pointermove", function (ev) {
+        if (drag || teleportMode || !world) return;
+        var now = Date.now();
+        if (now - hoverTipAt < 80) return;
+        hoverTipAt = now;
+        var rect = canvas.getBoundingClientRect();
+        var hits = collectHits(ev.clientX - rect.left, ev.clientY - rect.top).filter(function (h) { return h.kind === "engine" || h.kind === "car"; });
+        var tip = "";
+        if (hits.length) {
+            var f = hits[0].item;
+            tip = (f.loco ? "Loco · " : "Car · ") + (frameName(f, labelOf(f.type)) || "frame") + (customName(f) && gameLabel(f) ? " (" + gameLabel(f) + ")" : "") + " · " + brakeText(f);
+        }
+        if (canvas.title !== tip) canvas.title = tip;
+    });
+    canvas.addEventListener("pointerup", function (ev) {
+        var moved = drag && drag.moved;
+        drag = null;
+        canvas.classList.remove("drag");
+        if (!moved) clickMap(ev);
+    });
+    canvas.addEventListener("pointerdown", function () { canvas.classList.add("drag"); });
+    canvas.addEventListener("wheel", function (ev) {
+        ev.preventDefault();
+        var rect = canvas.getBoundingClientRect();
+        var sx = ev.clientX - rect.left;
+        var sy = ev.clientY - rect.top;
+        var before = screenToWorld(sx, sy);
+        view.zoom = Math.min(14, Math.max(7, view.zoom + (ev.deltaY < 0 ? 0.25 : -0.25)));
+        var after = screenToWorld(sx, sy);
+        view.cx += before.x - after.x;
+        view.cy += before.y - after.y;
+        dirty = true;
+        draw();
+    }, { passive: false });
+
+    var settingsEl = document.getElementById("settings");
+    var settingsBtn = document.getElementById("settings-open");
+    function setSettings(open) {
+        settingsEl.hidden = !open;
+        settingsBtn.setAttribute("aria-pressed", open ? "true" : "false");
+    }
+    function bindColor(id, key) {
+        var input = document.getElementById(id);
+        input.value = colors[key];
+        input.addEventListener("input", function () {
+            if (!/^#[0-9a-fA-F]{6}$/.test(input.value)) return;
+            colors[key] = input.value;
+            saveColors();
+            dirty = true;
+            draw();
+        });
+    }
+    bindColor("color-tracks", "tracks");
+    bindColor("color-switches", "switches");
+    bindColor("color-locos", "locos");
+    settingsBtn.addEventListener("click", function () { setSettings(settingsEl.hidden); });
+    document.getElementById("settings-close").addEventListener("click", function () { setSettings(false); });
+    if (chooserEl) {
+        var chooserClose = document.getElementById("chooser-close");
+        if (chooserClose) chooserClose.addEventListener("click", function () { hideChooser(); dirty = true; draw(); });
+    }
+
+    document.getElementById("colors-reset").addEventListener("click", function () {
+        Object.keys(defaultColors).forEach(function (key) { colors[key] = defaultColors[key]; });
+        saveColors();
+        document.getElementById("color-tracks").value = colors.tracks;
+        document.getElementById("color-switches").value = colors.switches;
+        document.getElementById("color-locos").value = colors.locos;
+        dirty = true;
+        draw();
+    });
+
+    var brakeBox = document.getElementById("brake-tint");
+    if (brakeBox) {
+        brakeBox.checked = showBrakeTint;
+        brakeBox.addEventListener("change", function () {
+            showBrakeTint = !!brakeBox.checked;
+            try { localStorage.setItem("raillink-braketint", showBrakeTint ? "1" : "0"); } catch (e) {}
+            dirty = true;
+            draw();
+        });
+    }
+
+    var legsBox = document.getElementById("switch-legs");
+    if (legsBox) {
+        legsBox.checked = showSwitchLegs;
+        legsBox.addEventListener("change", function () {
+            showSwitchLegs = !!legsBox.checked;
+            try { localStorage.setItem("raillink-switchlegs", showSwitchLegs ? "1" : "0"); } catch (e) {}
+            dirty = true;
+            draw();
+        });
+    }
+
+    var iconSelect = document.getElementById("icon-set");
+    if (iconSelect) {
+        iconSelect.value = iconChoice;
+        iconSelect.addEventListener("change", function () {
+            iconChoice = ICON_CHOICES.indexOf(iconSelect.value) >= 0 ? iconSelect.value : "custom";
+            try { localStorage.setItem("raillink-icons", iconChoice); } catch (e) {}
+            dirty = true;
+            draw();
+        });
+    }
+
+    var groundSelect = document.getElementById("ground");
+    if (groundSelect) {
+        groundSelect.value = groundChoice;
+        groundSelect.addEventListener("change", function () {
+            groundChoice = groundSelect.value || "auto";
+            try { localStorage.setItem("raillink-ground", groundChoice); } catch (e) {}
+            describeWorld();
+            dirty = true;
+            draw();
+        });
+    }
+
+    followBtn.addEventListener("click", function () {
+        follow = !follow;
+        followBtn.setAttribute("aria-pressed", follow ? "true" : "false");
+        applyFollow();
+        draw();
+    });
+    teleportBtn.addEventListener("click", function () {
+        teleportMode = !teleportMode;
+        teleportBtn.setAttribute("aria-pressed", teleportMode ? "true" : "false");
+        canvas.classList.toggle("teleport", teleportMode);
+        describeWorld();
+    });
+    document.getElementById("zoom-in").addEventListener("click", function () {
+        view.zoom = Math.min(14, view.zoom + 0.5);
+        dirty = true;
+        draw();
+    });
+    document.getElementById("zoom-out").addEventListener("click", function () {
+        view.zoom = Math.max(7, view.zoom - 0.5);
+        dirty = true;
+        draw();
+    });
+    document.getElementById("close").addEventListener("click", clearPanel);
+
+    window.addEventListener("resize", function () { resize(); draw(); });
+    resize();
+    preloadIcons();
+    loadNames();
+    describeWorld();
+    draw();
+
+    setInterval(function () { pollWorld().catch(function () {}); }, 1000);
+    setInterval(function () { pollTracks().catch(function () {}); }, 5000);
+    setInterval(function () { pollEvents().catch(function () {}); }, 400);
+    setInterval(updateOverlay, 1000);
+    loadGameManifest();
+    pollWorld().catch(function () {});
+    pollTracks().catch(function () {});
+})(window.RailLink);

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RailLink map</title>
+<link rel="stylesheet" href="/map.css">
+</head>
+<body>
+<header id="bar">
+  <strong>RailLink</strong>
+  <span id="status">Waiting for world.json</span>
+  <span class="spacer"></span>
+  <label class="ground">Ground
+    <select id="ground" title="Ground image">
+      <option value="auto">Auto (game map)</option>
+      <option value="height">Game map + height lines</option>
+      <option value="mini">Game minimap</option>
+      <option value="none">None</option>
+      <option value="bg6">Old Pine Valley tiles</option>
+      <option value="bg11">Old Lake Valley tiles</option>
+    </select>
+  </label>
+  <button id="zoom-out" type="button" title="Zoom out">−</button>
+  <button id="zoom-in" type="button" title="Zoom in">+</button>
+  <button id="follow" type="button" aria-pressed="true">Follow</button>
+  <button id="teleport" type="button" aria-pressed="false">Teleport</button>
+  <button id="settings-open" type="button" aria-pressed="false" aria-controls="settings">Settings</button>
+</header>
+<canvas id="map"></canvas>
+<aside id="panel" hidden>
+  <div id="panel-head">
+    <h2 id="panel-title">Selection</h2>
+    <button id="close" type="button">Close</button>
+  </div>
+  <div id="panel-body"></div>
+</aside>
+<aside id="chooser" hidden>
+  <div class="sheet-head">
+    <h2>Choose</h2>
+    <button id="chooser-close" type="button">Close</button>
+  </div>
+  <div id="chooser-body"></div>
+</aside>
+<aside id="settings" hidden>
+  <div class="sheet-head">
+    <h2>Settings</h2>
+    <button id="settings-close" type="button">Close</button>
+  </div>
+  <label class="color">Tracks <input id="color-tracks" type="color" value="#e8dcbe"></label>
+  <label class="color">Switches <input id="color-switches" type="color" value="#e2a84a"></label>
+  <label class="color">Locomotives <input id="color-locos" type="color" value="#d85a30"></label>
+  <label class="color">Switch routes <input id="switch-legs" type="checkbox" checked></label>
+  <label class="color">Brake tint <input id="brake-tint" type="checkbox" checked></label>
+  <label class="color ground">Icons
+    <select id="icon-set" title="Marker icons">
+      <option value="custom">Custom</option>
+      <option value="game">Game</option>
+      <option value="dots">Dots</option>
+    </select>
+  </label>
+  <div class="actions"><button id="colors-reset" type="button">Reset colors</button></div>
+</aside>
+<div id="stale" hidden></div>
+<p id="hint"></p>
+<script src="/projection.js"></script>
+<script src="/map.js"></script>
+</body>
+</html>
