@@ -24,7 +24,7 @@ It is an unofficial fan project and is not affiliated with the developers of Rai
 - Car brakes: apply or release a car's brake, or release the brakes on a whole train.
 - **Brakes on load:** every locomotive gets its brake applied once a world has loaded (can be turned off).
 - **Uncouple** the front or rear of a car from the map.
-- **Train tonnage:** car count, loco count and total weight of a coupled train in metric tonnes, split into empty and cargo weight when the game reports both.
+- **Train tonnage:** car count, loco count and total weight of a coupled train in pounds (lb), split into empty and cargo weight when the game reports both.
 - **Stuck-car rescue** (off by default): uncouple a car, then put it back on the nearest track, on the first track, or delete and respawn it.
 
 **Names and more**

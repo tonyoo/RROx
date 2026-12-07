@@ -2315,15 +2315,15 @@
         return c ? c.label : mode;
     }
 
-    // Metric tonnes from the exported kilogram fields (AFramecar.VehicleTotalMassKg and
+    // Pounds from the exported kilogram fields (AFramecar.VehicleTotalMassKg and
     // AFreight.CurrentFreightMass). Empty is total minus cargo when both are known. Fuel and
     // water stay inside the total if the game includes them in VehicleTotalMassKg.
-    var TONNAGE_TITLE = "Metric tonnes (1 t = 1000 kg). Total is each car's VehicleTotalMassKg; cargo is CurrentFreightMass; empty is total minus cargo. Fuel and water stay in the total if the game includes them.";
-    function fmtTonnes(kg) {
-        var t = kg / 1000;
-        if (!isFinite(t)) return "";
-        var n = Math.abs(t) >= 100 ? String(Math.round(t)) : Math.abs(t) >= 10 ? t.toFixed(1) : t.toFixed(2);
-        return n + " t";
+    var TONNAGE_TITLE = "Pounds (1 kg = 2.20462 lb). Total is each car's VehicleTotalMassKg; cargo is CurrentFreightMass; empty is total minus cargo. Fuel and water stay in the total if the game includes them.";
+    var LB_PER_KG = 2.20462;
+    function fmtLb(kg) {
+        var lb = Math.round(kg * LB_PER_KG);
+        if (!isFinite(lb)) return "";
+        return lb.toLocaleString("en-US") + " lb";
     }
     function cargoMassKnown(f) {
         if (typeof f.freight_mass_kg === "number" && isFinite(f.freight_mass_kg)) return true;
@@ -2350,9 +2350,9 @@
         var title = TONNAGE_TITLE;
         var text;
         if (missing === n) text = who + " \u00b7 mass not readable from the game";
-        else if (missing) text = who + " \u00b7 " + fmtTonnes(total) + " from " + known + " of " + n + " cars (mass missing for " + missing + ")";
-        else if (cargoUnknown) text = who + " \u00b7 " + fmtTonnes(total) + " (cargo mass not readable)";
-        else text = who + " \u00b7 " + fmtTonnes(total) + " (" + fmtTonnes(total - cargo) + " empty, " + fmtTonnes(cargo) + " cargo)";
+        else if (missing) text = who + " \u00b7 " + fmtLb(total) + " from " + known + " of " + n + " cars (mass missing for " + missing + ")";
+        else if (cargoUnknown) text = who + " \u00b7 " + fmtLb(total) + " (cargo mass not readable)";
+        else text = who + " \u00b7 " + fmtLb(total) + " (" + fmtLb(total - cargo) + " empty, " + fmtLb(cargo) + " cargo)";
         return { text: text, title: title, missing: missing === n };
     }
     function uncoupleWhy() {
