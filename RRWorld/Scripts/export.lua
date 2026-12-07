@@ -282,6 +282,10 @@ return function(config, util, ipc)
             { "freight_type", ftype },
             { "freight_amount", freight and util.read_number(freight, "CurrentFreight") or nil },
             { "freight_max", freight_max(freight, ftype) },
+            -- Live mass from the dumped AFramecar / AFreight headers (units are kilograms).
+            -- VehicleTotalMassKg is the current physics total; CurrentFreightMass is the cargo only.
+            { "mass_kg", util.read_number(obj, "VehicleTotalMassKg") },
+            { "freight_mass_kg", freight and util.read_number(freight, "CurrentFreightMass") or nil },
             { "is_tender", util.read_bool(obj, "bIsTender") },
             { "fuel_type", util.read_enum(obj, "FrameFuelType") },
             { "sand", sander and util.omap({
@@ -520,6 +524,7 @@ return function(config, util, ipc)
             { "cargo", true },
             { "teleport_car", config.allow_teleport_car and true or false },
             { "rescue_car", config.allow_rescue_car == true },
+            { "uncouple", config.allow_uncouple ~= false },
         })
     end
 

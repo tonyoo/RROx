@@ -27,7 +27,10 @@ return {
     -- Stuck-car rescue from the map (host only): uncouple, then rerail or delete-and-respawn one car.
     -- Off by default. Back up %LOCALAPPDATA%\arr\Saved\SaveGames before turning it on. Restart the game after changing.
     allow_rescue_car = false,
-    -- The State value sent to ServerSetRaycastCoupler to open a coupler. false is the best guess (spawned
-    -- cars use true for a closed coupler); flip it only if the first test shows couplers closing instead.
+    -- The State value sent to ServerSetRaycastCoupler to open a coupler. Shared by the uncouple button
+    -- and the stuck-car rescue so they stay in step. false is the best guess (spawned cars use true for
+    -- a closed coupler); flip it only if the first test shows couplers closing instead.
     rescue_uncouple_state = false,
+    -- Host-only Uncouple front / Uncouple rear buttons. Independent of allow_rescue_car. Restart after changing.
+    allow_uncouple = true,
 }

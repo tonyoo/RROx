@@ -430,3 +430,12 @@ button.danger { background: #8a2a20; border-color: #c0392b; color: #fff; }
 .rescue-result.ok { color: #8fd18f; }
 .rescue-result.bad { color: #ff8a7a; }
 .rescue-off { opacity: 0.8; }
+
+/* uncouple + train tonnage (XZX-26) */
+.train-tonnage, .consist-tonnage { margin: 6px 0 2px; font-size: 12px; color: var(--text); }
+.train-tonnage.missing, .consist-tonnage.missing { color: var(--muted); }
+.uncouple { margin-top: 8px; }
+.uncouple-row, .consist-uncouple { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.consist-uncouple { margin-top: 4px; }
+.consist-uncouple button { font-size: 12px; }
+.uncouple-result, .consist-uncouple-msg { margin: 4px 0 0; }

@@ -1828,6 +1828,9 @@
 
     var brakeRowEl = null;  // value span of the open car/loco "Brake" row, kept live by refreshSelection
     var brakeUi = null;     // {id, btn, train, result, busy} for the open car's brake toggle
+    var uncoupleUi = null;  // {id, front, rear, result, why, busy}
+    var tonnageEl = null;   // train tonnage line in the open car/loco popup
+    var consistUncoupleMsg = "";
     var suppliesEl = null;  // container of the supply bars, rebuilt by refreshSelection
 
     function fmtAmt(v) {
@@ -2242,6 +2245,8 @@
             sendCommand("engine_control", { id: item.id, control: "whistle", value: v });
         });
         addValveSliders(item, enabled);
+        addTrainTonnage(item);
+        addUncoupleBox(item);
         addRescueBox(item);
         if (!enabled) {
             panelBody.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
@@ -2309,6 +2314,132 @@
         var c = RESCUE_CHOICES.filter(function (r) { return r.mode === mode; })[0];
         return c ? c.label : mode;
     }
+
+    // Metric tonnes from the exported kilogram fields (AFramecar.VehicleTotalMassKg and
+    // AFreight.CurrentFreightMass). Empty is total minus cargo when both are known. Fuel and
+    // water stay inside the total if the game includes them in VehicleTotalMassKg.
+    var TONNAGE_TITLE = "Metric tonnes (1 t = 1000 kg). Total is each car's VehicleTotalMassKg; cargo is CurrentFreightMass; empty is total minus cargo. Fuel and water stay in the total if the game includes them.";
+    function fmtTonnes(kg) {
+        var t = kg / 1000;
+        if (!isFinite(t)) return "";
+        var n = Math.abs(t) >= 100 ? String(Math.round(t)) : Math.abs(t) >= 10 ? t.toFixed(1) : t.toFixed(2);
+        return n + " t";
+    }
+    function cargoMassKnown(f) {
+        if (typeof f.freight_mass_kg === "number" && isFinite(f.freight_mass_kg)) return true;
+        // No freight component and no cargo listed: treat cargo mass as 0 rather than unknown.
+        if (f.freight_mass_kg == null && !f.freight_type && f.freight_amount == null) return true;
+        if (f.freight_mass_kg == null && (f.freight_type === "None" || f.freight_type === "" || f.freight_type == null) && (!f.freight_amount || Number(f.freight_amount) === 0)) return true;
+        return false;
+    }
+    function cargoMassKg(f) {
+        if (typeof f.freight_mass_kg === "number" && isFinite(f.freight_mass_kg)) return f.freight_mass_kg;
+        return 0;
+    }
+    function summarizeTonnage(cars) {
+        var n = cars.length, locos = 0, known = 0, missing = 0, cargoKnown = 0, cargoUnknown = 0;
+        var total = 0, cargo = 0;
+        cars.forEach(function (f) {
+            if (f.loco) locos++;
+            if (typeof f.mass_kg === "number" && isFinite(f.mass_kg)) { total += f.mass_kg; known++; }
+            else missing++;
+            if (cargoMassKnown(f)) { cargo += cargoMassKg(f); cargoKnown++; }
+            else cargoUnknown++;
+        });
+        var who = n === 1 ? "This car" : ("Train: " + n + " cars, " + locos + " loco" + (locos === 1 ? "" : "s"));
+        var title = TONNAGE_TITLE;
+        var text;
+        if (missing === n) text = who + " \u00b7 mass not readable from the game";
+        else if (missing) text = who + " \u00b7 " + fmtTonnes(total) + " from " + known + " of " + n + " cars (mass missing for " + missing + ")";
+        else if (cargoUnknown) text = who + " \u00b7 " + fmtTonnes(total) + " (cargo mass not readable)";
+        else text = who + " \u00b7 " + fmtTonnes(total) + " (" + fmtTonnes(total - cargo) + " empty, " + fmtTonnes(cargo) + " cargo)";
+        return { text: text, title: title, missing: missing === n };
+    }
+    function uncoupleWhy() {
+        if (!canCommand()) {
+            return world && world.host === false
+                ? "Uncouple works when this process is the host in a loaded world."
+                : "Uncouple needs a live host world.";
+        }
+        if (features().uncouple !== true) {
+            return "Uncouple is off. To turn it on: set allow_uncouple = true in RRWorld\\Scripts\\config.lua and in the game copy, then restart the game.";
+        }
+        return "";
+    }
+    function paintUncouple(item) {
+        if (!uncoupleUi || uncoupleUi.id !== item.id) return;
+        var why = uncoupleWhy();
+        ["front", "rear"].forEach(function (end) {
+            var btn = uncoupleUi[end];
+            if (!btn) return;
+            var linked = end === "front" ? item.coupled_front : item.coupled_rear;
+            btn.disabled = !!why || !linked || uncoupleUi.busy;
+            btn.title = why || (!linked ? "That end is already uncoupled." : "Opens the " + end + " coupler (host only).");
+        });
+        if (uncoupleUi.why) {
+            uncoupleUi.why.textContent = why;
+            uncoupleUi.why.hidden = !why;
+        }
+    }
+    function paintTonnage(item) {
+        if (!tonnageEl) return;
+        var t = summarizeTonnage(consistOf(item).cars);
+        tonnageEl.textContent = t.text;
+        tonnageEl.title = t.title;
+        tonnageEl.className = "train-tonnage" + (t.missing ? " missing" : "");
+    }
+    function addTrainTonnage(item) {
+        var el = document.createElement("p");
+        el.className = "train-tonnage";
+        panelBody.appendChild(el);
+        tonnageEl = el;
+        paintTonnage(item);
+    }
+    function addUncoupleBox(item) {
+        var box = document.createElement("div");
+        box.className = "uncouple";
+        panelBody.appendChild(box);
+        var row = document.createElement("div");
+        row.className = "uncouple-row";
+        box.appendChild(row);
+        var why = uncoupleWhy();
+        var result = document.createElement("p");
+        result.className = "note small uncouple-result";
+        var note = document.createElement("p");
+        note.className = "note small uncouple-why";
+        uncoupleUi = { id: item.id, result: result, why: note, busy: false };
+        ["front", "rear"].forEach(function (end) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "uncouple-" + end;
+            btn.textContent = end === "front" ? "Uncouple front" : "Uncouple rear";
+            uncoupleUi[end] = btn;
+            btn.addEventListener("click", function () {
+                var ui = uncoupleUi;
+                if (!ui || ui.busy || btn.disabled) return;
+                ui.busy = true;
+                result.hidden = false;
+                result.textContent = "Sending uncouple_car (" + end + ")\u2026";
+                result.className = "note small uncouple-result";
+                paintUncouple(frameById(item.id) || item);
+                sendCommand("uncouple_car", { id: item.id, end: end }, {
+                    timeoutMs: 8000,
+                    onAck: function (ev) {
+                        ui.busy = false;
+                        result.textContent = ev ? ((ev.ok ? "Done: " : "Failed: ") + (ev.msg || "")) : "No answer from the game yet. Check the game is running and you are the host.";
+                        result.className = "note small uncouple-result " + (ev && ev.ok ? "ok" : "bad");
+                        consistUncoupleMsg = result.textContent;
+                        paintUncouple(frameById(item.id) || item);
+                    }
+                });
+            });
+            row.appendChild(btn);
+        });
+        box.appendChild(result);
+        box.appendChild(note);
+        paintUncouple(item);
+    }
+
     function addRescueBox(item) {
         var box = document.createElement("div");
         box.className = "rescue";
@@ -2450,6 +2581,8 @@
             renderSupplies(item, suppliesEl);
         }
         addBrakeToggle(item);
+        addTrainTonnage(item);
+        addUncoupleBox(item);
         addRescueBox(item);
         renderConsist();
         renderLists();
@@ -2990,8 +3123,8 @@
         if (uiHeld()) return;
         var c = consistOf(live);
         var csig = live.id + "\u0001" + c.frontEnd + c.rearEnd + "\u0001" + c.cars.map(function (f) {
-            return f.id + "|" + frameName(f, "") + "|" + labelOf(f.number) + "|" + Math.round(brakeFrac(f) * 100) + "|" + carLoadFrac(f) + "|" + f.freight_type;
-        }).join("\u0002");
+            return f.id + "|" + frameName(f, "") + "|" + labelOf(f.number) + "|" + Math.round(brakeFrac(f) * 100) + "|" + carLoadFrac(f) + "|" + f.freight_type + "|" + f.mass_kg + "|" + f.freight_mass_kg + "|" + f.coupled_front + "|" + f.coupled_rear;
+        }).join("\u0002") + "\u0001" + consistUncoupleMsg;
         if (csig === consistSig && !consistEl.hidden && consistEl.children && consistEl.children.length) return;
         consistSig = csig;
         consistEl.textContent = "";
@@ -2999,8 +3132,56 @@
         head.className = "consist-head";
         var locos = c.cars.filter(function (f) { return f.loco; }).length;
         var braked = c.cars.filter(function (f) { return brakeFrac(f) >= 0.5; }).length;
-        head.textContent = c.cars.length === 1 ? "Not coupled to anything" :
-            "Train: " + c.cars.length + " frames (" + locos + " loco" + (locos === 1 ? "" : "s") + ")" + (braked ? " \u00b7 " + braked + " braked" : "") + " \u00b7 front of the selected car is on the left";
+        var tons = summarizeTonnage(c.cars);
+        var line = document.createElement("div");
+        if (c.cars.length === 1) line.textContent = "Not coupled to anything";
+        else line.textContent = "Train: " + c.cars.length + " frames (" + locos + " loco" + (locos === 1 ? "" : "s") + ")" + (braked ? " \u00b7 " + braked + " braked" : "") + " \u00b7 front of the selected car is on the left";
+        head.appendChild(line);
+        var tline = document.createElement("div");
+        tline.className = "consist-tonnage" + (tons.missing ? " missing" : "");
+        tline.textContent = tons.text;
+        tline.title = tons.title;
+        head.appendChild(tline);
+        var urow = document.createElement("div");
+        urow.className = "consist-uncouple";
+        var uwhy = uncoupleWhy();
+        ["front", "rear"].forEach(function (end) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "consist-uncouple-" + end;
+            btn.textContent = end === "front" ? "Uncouple front" : "Uncouple rear";
+            var linked = end === "front" ? live.coupled_front : live.coupled_rear;
+            btn.disabled = !!uwhy || !linked || /^Sending /.test(consistUncoupleMsg);
+            btn.title = uwhy || (!linked ? "That end of the selected car is already uncoupled." : "Opens the selected car's " + end + " coupler (host only).");
+            btn.addEventListener("click", function () {
+                if (btn.disabled) return;
+                consistUncoupleMsg = "Sending uncouple_car (" + end + ")\u2026";
+                sendCommand("uncouple_car", { id: live.id, end: end }, {
+                    timeoutMs: 8000,
+                    onAck: function (ev) {
+                        consistUncoupleMsg = ev ? ((ev.ok ? "Done: " : "Failed: ") + (ev.msg || "")) : "No answer from the game yet. Check the game is running and you are the host.";
+                        consistSig = "";
+                        try { renderConsist(); } catch (e) {}
+                    }
+                });
+                consistSig = "";
+                try { renderConsist(); } catch (e) {}
+            });
+            urow.appendChild(btn);
+        });
+        if (uwhy) {
+            var un = document.createElement("span");
+            un.className = "note small";
+            un.textContent = uwhy;
+            urow.appendChild(un);
+        }
+        if (consistUncoupleMsg) {
+            var um = document.createElement("span");
+            um.className = "note small consist-uncouple-msg";
+            um.textContent = consistUncoupleMsg;
+            urow.appendChild(um);
+        }
+        head.appendChild(urow);
         consistEl.appendChild(head);
         var strip = document.createElement("div");
         strip.className = "consist-strip";
@@ -3175,13 +3356,17 @@
 
     function refreshSelection() {
         if (!selection || !world || !selection.kind) return;
-        if (brakeUi && selection.kind === "car") {
-            // The toggle must follow the snapshot even while the clicked button still has focus.
+        if (selection.kind === "car" || selection.kind === "engine") {
             var live = frameById(selection.id);
             if (live) {
-                selection.brake = live.brake;
-                if (brakeRowEl) brakeRowEl.textContent = Math.round(brakeFrac(live) * 100) + "%";
-                paintBrakeToggle(live);
+                if (brakeUi && selection.kind === "car") {
+                    // The toggle must follow the snapshot even while the clicked button still has focus.
+                    selection.brake = live.brake;
+                    if (brakeRowEl) brakeRowEl.textContent = Math.round(brakeFrac(live) * 100) + "%";
+                    paintBrakeToggle(live);
+                }
+                paintUncouple(live);
+                paintTonnage(live);
             }
         }
         if (panel.contains(document.activeElement)) return;

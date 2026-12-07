@@ -121,6 +121,12 @@ module.exports = function makeBridge(BRIDGE) {
             if (!RESCUE_MODES.has(mode)) throw new Error("bad rescue mode");
             return { cmd: "rescue_car", args: { id: hexId(args.id), mode: mode, save_first: args.save_first === true } };
         }
+        if (cmd === "uncouple_car") {
+            // Host only. Opens one coupler via ServerSetRaycastCoupler. end is "front" or "rear".
+            const end = String(args.end || "");
+            if (end !== "front" && end !== "rear") throw new Error("bad end");
+            return { cmd: "uncouple_car", args: { id: hexId(args.id), end: end } };
+        }
         if (cmd === "rename_frame") {
             // In-game rename (host only; RRWorld checks is_host). Same text rules as map-side names.
             const out = { id: hexId(args.id) };

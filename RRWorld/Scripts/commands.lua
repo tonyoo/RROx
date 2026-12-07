@@ -621,26 +621,55 @@ return function(config, util, ipc, export)
         return { Pitch = 0.0, Yaw = yaw + 0.0, Roll = 0.0 }
     end
 
-    -- Opens both couplers. State comes from config.rescue_uncouple_state (default false = open; flip it if
-    -- the first live test shows the opposite). Never calls the setter twice on one end.
+    -- Opens one coupler. State comes from config.rescue_uncouple_state (shared by uncouple_car and
+    -- rescue_car; default false = open; flip it if the first live test shows the opposite). Never
+    -- called twice on one end. ServerSetRaycastCoupler is authorized for these two commands only.
+    local function uncouple_end(player, car, front)
+        local prop = front and "CoupledCarFront" or "CoupledCarRear"
+        local label = front and "front" or "rear"
+        local state = config.rescue_uncouple_state == true
+        if not util.child(car, prop) then
+            return true, label .. " already uncoupled"
+        end
+        local ok, err = pcall(function() player:ServerSetRaycastCoupler(car, front, state) end)
+        if not ok then
+            return false, label .. " coupler: " .. tostring(err)
+        end
+        if util.child(car, prop) then
+            return true, label .. " coupler set " .. tostring(state) .. ", link still reported"
+        end
+        return true, label .. " uncoupled"
+    end
+
+    -- Opens both couplers (rescue). Same messages as before: only ends that had a link are listed.
     local function uncouple(player, car)
         local notes = {}
-        local state = config.rescue_uncouple_state == true
-        for _, e in ipairs({ { true, "CoupledCarFront", "front" }, { false, "CoupledCarRear", "rear" } }) do
-            if util.child(car, e[2]) then
-                local ok, err = pcall(function() player:ServerSetRaycastCoupler(car, e[1], state) end)
-                if not ok then
-                    return false, e[3] .. " coupler: " .. tostring(err)
-                end
-                if util.child(car, e[2]) then
-                    notes[#notes + 1] = e[3] .. " coupler set " .. tostring(state) .. ", link still reported"
-                else
-                    notes[#notes + 1] = e[3] .. " uncoupled"
-                end
+        for _, front in ipairs({ true, false }) do
+            local prop = front and "CoupledCarFront" or "CoupledCarRear"
+            if util.child(car, prop) then
+                local ok, msg = uncouple_end(player, car, front)
+                if not ok then return false, msg end
+                notes[#notes + 1] = msg
             end
         end
         if #notes == 0 then notes[1] = "already uncoupled" end
         return true, table.concat(notes, ", ")
+    end
+
+    -- Standalone uncouple button (host only). Not gated on allow_rescue_car.
+    local function do_uncouple(args)
+        if config.allow_uncouple == false then
+            return false, "uncouple is off: set allow_uncouple = true in RRWorld\\Scripts\\config.lua and restart the game"
+        end
+        local which = args and args["end"]
+        if which ~= "front" and which ~= "rear" then
+            return false, "bad end (use front or rear)"
+        end
+        local car = find_id(FRAME_CLASSES, args and args.id)
+        if not car then return false, "frame not found" end
+        local player = first_of(PLAYER_CLASSES)
+        if not player then return false, "no conductor" end
+        return uncouple_end(player, car, which == "front")
     end
 
     local function dist2d(car, t)
@@ -915,6 +944,7 @@ return function(config, util, ipc, export)
         if cmd == "rename_frame" then return do_rename(args) end
         if cmd == "set_car_brake" then return do_car_brake(args) end
         if cmd == "rescue_car" then return do_rescue(args, gm, id) end
+        if cmd == "uncouple_car" then return do_uncouple(args) end
         return false, "unknown command"
     end
 
