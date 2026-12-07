@@ -83,6 +83,7 @@ Settings for the mod are in `ue4ss\Mods\RRWorld\Scripts\config.lua` in the game 
 - [RROx](https://github.com/tom-90/RROx) by tom-90 and contributors, the original Railroads Online companion that RailLink rebuilds. This repository is a fork of RROx, which is licensed under GPL-3.0. The map tiles, backgrounds and icons RailLink uses come from RROx. The original RROx app stays on the `Archived-version` branch.
 - [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) (RE-UE4SS), MIT license. The installer bundles the unmodified v4.0.0 release.
 - `RailLink.exe` is built with [Node.js](https://nodejs.org) (MIT) as a single executable.
+- RailLink itself is licensed under GPL-3.0, the same as RROx; see [LICENSE](LICENSE).
 - License texts ship in the `LICENSES` folder of the installed program and the portable zip.
 
 ## More
