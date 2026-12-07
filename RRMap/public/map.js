@@ -35,7 +35,17 @@
     var staleEl = document.getElementById("stale");
     var groundChoice = "auto";
     try { groundChoice = localStorage.getItem("raillink-ground") || "auto"; } catch (e) {}
-    var GROUND_CHOICES = ["auto", "mini", "height", "none", "bg6", "bg11"];
+    var GROUND_CHOICES = ["auto", "mini", "height", "none", "bg6", "bg11", "bg6inv", "bg11inv",
+        "bg1", "bg2", "bg3", "bg4", "bg5", "bg8", "bg9", "bg10"];
+    // Old RROx community backgrounds (from origin/Archived-version): bg1-5 are Pine Valley, bg8-10 Lake Valley,
+    // one 2000 px image each over the old RROx map bounds (game X and Y from -200000 to 200000 cm).
+    var OLD_IMAGES = {
+        bg1: "Pine Valley topo (light)", bg2: "Pine Valley relief (sand)", bg3: "Pine Valley relief (grey)",
+        bg4: "Pine Valley topo with names", bg5: "Pine Valley topo (dark)", bg8: "Lake Valley satellite",
+        bg9: "Lake Valley satellite (light)", bg10: "Lake Valley satellite (dark)"
+    };
+    var OLD_BOUND = 200000;
+    var oldImgs = {};
     if (GROUND_CHOICES.indexOf(groundChoice) < 0) groundChoice = "auto";
     var gameManifest = null;    // art/game/maps.json, null until loaded or when the tiles are missing
     var gameManifestState = "loading";
@@ -817,6 +827,8 @@
     function activeGround() {
         if (groundChoice === "none") return null;
         if (groundChoice === "bg6" || groundChoice === "bg11") return groundChoice;
+        if (groundChoice === "bg6inv" || groundChoice === "bg11inv") return { tiles: groundChoice.replace("inv", ""), invert: true };
+        if (OLD_IMAGES[groundChoice]) return { img: groundChoice };
         var w = shownWorld();
         var key = P.gameMap(w && (w.level || w.world));
         if (!key || !gameManifest || !gameManifest.maps || !gameManifest.maps[key]) return null;
@@ -826,6 +838,8 @@
     function groundLabel(set) {
         if (set === "bg6") return "old Pine Valley tiles";
         if (set === "bg11") return "old Lake Valley tiles";
+        if (set && set.tiles) return "old " + (set.tiles === "bg6" ? "Pine" : "Lake") + " Valley tiles, inverted";
+        if (set && set.img) return "old " + OLD_IMAGES[set.img];
         if (set && set.game) return "game map" + (set.style === "mini" ? " (minimap)" : set.style === "height" ? " + height lines" : "");
         return "";
     }
@@ -924,12 +938,35 @@
         return rec;
     }
 
+    function drawOldImage(name) {
+        var rec = oldImgs[name];
+        if (!rec) {
+            rec = oldImgs[name] = { img: new Image(), state: "loading" };
+            rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
+            rec.img.onerror = function () { rec.state = "missing"; describeWorld(); };
+            rec.img.src = "/bg/" + name + ".jpg";
+        }
+        if (rec.state !== "ok") return;
+        var p = worldToScreen(OLD_BOUND, OLD_BOUND);
+        var q = worldToScreen(-OLD_BOUND, -OLD_BOUND);
+        ctx.drawImage(rec.img, p.sx, p.sy, q.sx - p.sx, q.sy - p.sy);
+    }
+
     function drawTiles() {
         var set = activeGround();
         if (!set) return;
         if (set.game) {
             drawGame(set);
             return;
+        }
+        if (set.img) {
+            drawOldImage(set.img);
+            return;
+        }
+        if (set.tiles) {
+            // the old RROx "inverted" choices: the same hi-res tiles through invert(1)
+            ctx.filter = "invert(1)";
+            set = set.tiles;
         }
         var tz = tileZoom();
         var scale = Math.pow(2, view.zoom - tz);
@@ -2805,6 +2842,7 @@
         var groundName = groundLabel(ground);
         setStatus((world.level || "World") + " · " + host + " · seq " + world.seq + " · " + frames + " frames · " + players + " players" + (liveOk() ? "" : " \u00b7 not live") + (groundName ? " · " + groundName : ""));
         if (teleportMode) setHint("Teleport mode. Click the map. The game adds 500 to Z.");
+        else if (ground && ground.img && oldImgs[ground.img] && oldImgs[ground.img].state === "missing") setHint("RRMap\\public\\bg\\" + ground.img + ".jpg is missing. Pull the prototype branch again.");
         else if (!ground && groundChoice !== "none") {
             if (gameManifestState === "missing") setHint("Game map tiles are missing from RRMap\\art\\game. Tracks are from the live world. See HANDOFF.md to rebuild them.");
             else if (gameManifestState === "loading") setHint("Loading the game map images.");
