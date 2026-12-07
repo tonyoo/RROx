@@ -12,7 +12,8 @@ const { spawnSync } = require("child_process");
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.RRMAP_PORT || 4732);
-const ROOT = __dirname;
+// RRMAP_ROOT is set by the packaged RailLink.exe (release/launcher.js) to the folder next to the exe.
+const ROOT = process.env.RRMAP_ROOT || __dirname;
 const PUBLIC = path.join(ROOT, "public");
 const ART_ROOT = path.join(ROOT, "art");
 const BRIDGE = process.env.RRMAP_BRIDGE || path.join(process.env.APPDATA || ".", "RROxBridge");
@@ -117,6 +118,7 @@ function inside(root, target) {
 
 function ensureSet(name) {
     if (fs.existsSync(path.join(ART_ROOT, name, "10"))) return;
+    if (process.env.RRMAP_NO_GIT_ART === "1") return; // packaged build: the tiles ship with the program or not at all
     fs.mkdirSync(ART_ROOT, { recursive: true });
     const tar = path.join(process.env.TEMP || ".", "raillink-" + name + ".tar");
     const archived = spawnSync("git", ["-C", REPO, "archive", "Archived-version", "plugins/map/src/renderer/images/" + name, "-o", tar], { encoding: "utf8" });

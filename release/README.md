@@ -1,0 +1,36 @@
+# Building the RailLink release
+
+`build.sh` makes the three release assets on Linux (Debian/Ubuntu with Node 24, `makensis` 3.x, `osslsigncode`, `zip`, `unzip`, `curl`):
+
+```
+cd release
+npm ci
+ART_SRC=<folder with the RROx bg6 and bg11 tiles> ./build.sh 0.1.0
+```
+
+Output in `release/build/out/` (never committed):
+
+| File | What it is |
+|---|---|
+| `RailLink-Setup-v<ver>.exe` | NSIS installer: RailLink.exe and the map files, the RRWorld mod, and UE4SS v4.0.0 when the game has none. |
+| `RailLink-v<ver>-portable.zip` | `RailLink\` (exe, map files, docs, licenses, `portable.txt`) and `RRWorld\Scripts`, with `README-portable.txt`. |
+| `SHA256SUMS` | sha256 of both. |
+
+Without `ART_SRC` the tiles are read with `git archive Archived-version` (that branch must exist locally).
+
+## RailLink.exe
+
+- `launcher.js` is the entry point. esbuild bundles it with `RRMap/hub.js`, `RRMap/server.js`, `bridge.js` and `hubclient.js` into one file, `node --experimental-sea-config sea-config.json` turns that into a blob, and `postject` injects it into the official `node.exe` of the same Node version (downloaded from nodejs.org and checked against `SHASUMS256.txt`; its Authenticode signature is removed first because injection breaks it).
+- The map files (`public`, `art\bg6`, `art\bg11`) sit next to the exe; the launcher sets `RRMAP_ROOT` to that folder. `RRMap/art/game` (tiles made from the game's own map images) is not shipped.
+- Map names and hub logs go to `%LOCALAPPDATA%\RailLink\data` and `\logs`, or next to the exe when `portable.txt` is there.
+- One instance, like `kill_map.bat`: a second start opens the browser on the running copy. `--restart` stops the running map server (the pid from its own `/api/status`) and hub (the pid in `%APPDATA%\RROxBridge\hub.json`, only while the hub port answers) and starts again; `--stop` only stops. Anything else on ports 4732/4733 is left alone. `--no-browser` skips opening the page.
+- Binds 127.0.0.1 only (same server code). `RRMAP_PORT`, `RRHUB_PORT` and `RRMAP_BRIDGE` work as before.
+
+## Installer (`installer/RailLink.nsi`, `installer/raillink-setup.ps1`)
+
+- Per-user install (no admin): `%LOCALAPPDATA%\Programs\RailLink`, Start Menu folder, optional desktop shortcut, entry in Apps & features.
+- Game folder: from `/GAMEDIR=`, the last install, or Steam (`SteamPath` in the registry, then every library in `steamapps\libraryfolders.vdf`), with a Browse page.
+- UE4SS v4.0.0 (pinned `UE4SS_v4.0.0.zip`, sha256 checked at build time): installed only when the game has no UE4SS. If UE4SS is there, the component is unticked; ticking it replaces only `dwmapi.dll` and `UE4SS.dll`. `UE4SS-settings.ini`, `mods.txt` and other mods are never overwritten.
+- RRWorld: `ue4ss\Mods\RRWorld\Scripts` (or `Win64\Mods` for an old-layout UE4SS). An existing `config.lua` is kept and the new default is written as `config.lua.default`. `mods.txt` gets `RRWorld : 1` above the built-in Keybinds block (or at the end) when RRWorld has no line; nothing else changes, the file stays UTF-8 without BOM, and the first change leaves `mods.txt.bak-raillink`.
+- Uninstall: removes the program, shortcuts, `Mods\RRWorld` (a copy of its `config.lua` goes to `%LOCALAPPDATA%\RailLink`) and the RRWorld line in `mods.txt`. UE4SS stays unless the box is ticked, and then only the files the installer put there are removed, and only if this installer installed UE4SS. SaveGames are never touched.
+- Silent: `RailLink-Setup.exe /S /GAMEDIR="D:\Games\Railroads Online" [/UE4SS=auto|skip|install] [/NODESKTOP] [/D=<folder>]`; `Uninstall.exe /S [/REMOVEUE4SS=1] _?=<folder>`.

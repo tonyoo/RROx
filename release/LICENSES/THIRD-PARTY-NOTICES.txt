@@ -1,0 +1,23 @@
+RailLink third-party notices
+============================
+
+RailLink is developed in the tonyoo/RROx repository, a fork of RROx (https://github.com/tom-90/RROx).
+RROx is licensed under the GNU General Public License v3.0 (RROx-GPL-3.0.txt).
+
+Bundled with RailLink:
+
+- Map tiles (art/bg6, art/bg11), community map backgrounds (public/bg) and icons (public/icons)
+  come from RROx (Archived-version branch, plugins/map/src/renderer/images). GPL-3.0, see RROx-GPL-3.0.txt.
+
+- RailLink.exe is a Node.js single executable application: the Node.js runtime with the RailLink
+  map server and hub inside. Node.js is MIT-licensed and includes third-party components under their
+  own licenses; see Node.js-LICENSE.txt.
+
+- The installer can install UE4SS v4.0.0 (RE-UE4SS, https://github.com/UE4SS-RE/RE-UE4SS), MIT license,
+  see UE4SS-LICENSE.txt. It is the unmodified UE4SS_v4.0.0.zip release asset
+  (sha256 251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45).
+
+- The installer is built with NSIS (https://nsis.sourceforge.io), zlib/libpng license.
+
+RailLink is an unofficial fan project for Railroads Online. It is not affiliated with the game's
+developers and ships no game files or images made from them.

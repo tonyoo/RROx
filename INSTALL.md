@@ -8,6 +8,12 @@ RailLink has two parts:
 
 Game install on this PC: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 is already attached. The mods folder is `...\arr\Binaries\Win64\ue4ss\Mods` (called `Mods` below).
 
+## Installer (v0.1.0 and later)
+
+`RailLink-Setup-v<version>.exe` from the GitHub Releases page does the steps below for you: it finds the game through Steam (or lets you browse), installs UE4SS v4.0.0 only when the game has none, copies RRWorld (keeping an existing `config.lua`; the new default goes to `config.lua.default`), adds `RRWorld : 1` to `mods.txt` above the Keybinds block, and installs `RailLink.exe` (the map and hub in one program, no Node.js needed) to `%LOCALAPPDATA%\Programs\RailLink` with Start Menu shortcuts. Its uninstaller removes RRWorld and the program and leaves UE4SS unless you tick the box. How it is built: `release/README.md`.
+
+The manual steps below still work and are what the portable zip needs.
+
 ## Install RRWorld (UE4SS already present)
 
 1. Close the game.

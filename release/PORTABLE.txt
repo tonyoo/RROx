@@ -1,0 +1,18 @@
+RailLink portable
+=================
+
+RailLink\      The map program. Run RailLink\RailLink.exe (no Node.js needed). It serves the map at
+               http://127.0.0.1:4732/ and opens your browser. Close its window to stop it.
+               "RailLink.exe --stop" stops it, "--restart" restarts it. Map names and logs stay in
+               this folder (portable.txt).
+RRWorld\       The game-side mod. Needs UE4SS (v4.0.0 is what RailLink is tested with).
+               1. Close Railroads Online. Back up %LOCALAPPDATA%\arr\Saved\SaveGames.
+               2. Copy the RRWorld folder into
+                  <Railroads Online>\arr\Binaries\Win64\ue4ss\Mods\
+               3. In ue4ss\Mods\mods.txt add the line   RRWorld : 1
+                  above the "; Built-in keybinds" line. Leave every other line alone.
+               4. Start the game, load a world as host.
+
+If you already have RRWorld, keep your own RRWorld\Scripts\config.lua.
+The stuck-car rescue is off until allow_rescue_car = true in config.lua.
+Full instructions: RailLink\docs\INSTALL.md and README.md. Licenses: RailLink\LICENSES.
