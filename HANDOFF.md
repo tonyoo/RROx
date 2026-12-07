@@ -53,6 +53,8 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `3449dfb` | Phase 3 map (`RRMap`) with icons, switch routes, chooser, brake tint, supplies, map-side names; this file; Phase 3 checklist. |
 | `bea3cbd` | `rename_frame` host command and the map's in-game rename option; `/api/command` loopback/JSON guard. |
 | `2c1818b` | `kill_map.bat`; `map.bat` calls it first. |
+| `bf49b8d` | Phase 4 docs: `INSTALL.md`, README, checklist 20–28, this file. |
+| Phase 5 commit | Localhost hub (`RRMap/hub.js`, `bridge.js`, `hubclient.js`), the status page, `server.js` hub mode with file fallback, `map.bat` / `kill_map.bat` start and stop the hub, checklist 29–33. |
 
 Everything after `6d79196`, plus the Phase 4 docs commit (`INSTALL.md`, README, checklist 20–28, this file), is local on `prototype` and not pushed; Anthony asked for commits only. The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
@@ -104,7 +106,7 @@ Host only. NetMode client (3) acks "not host". If `GetNetMode` fails, treat the 
 | crane, chute, cheat_money, cheat_xp, teleport_car | Always "not available". | |
 | anything else | `ok: false`, "unknown command". | |
 
-Map server allow-list is only `switch`, `engine_control`, `teleport`, and `rename_frame`. Anything else is HTTP 400 "command not available". Ids are stripped to hex and uppercased. The mod also uppercases before compare.
+Map server and hub allow-list is only `ping`, `switch`, `engine_control`, `teleport`, and `rename_frame` (`ping` added in Phase 5 for the status page's "Ping the game"). Anything else is HTTP 400 "command not available". Ids are stripped to hex and uppercased. The mod also uppercases before compare.
 
 Engine readback fields: regulator `MyRegulator.OpenPercentage` or `ThrottleInput`; brake `MyBrake.BrakeValue` or `BrakeInput`; reverser `MyReverser.ForwardValue` or `DirectionValue` or `ReverserInput`; whistle `Mywhistle.WhistleOpenFactor`; handvalve `Myhandvalvecompressor.OpenPercentage`. If the call works and the value stays, `ok` is false ("called X, value stayed N"). If there is no readback, `ok` is true ("called X, no readback").
 
@@ -147,6 +149,16 @@ Phase 3 checklist items 13–19 are written and not signed off by Anthony after 
 
 Flicker fix (2026-12-06, client only, no server.js change): the page used to set `world = null` and `tracks = null` on any missing or stale poll, and the 5 s tracks poll then redrew the track for one second before the next world poll wiped it again, so the track blinked. Now map.js keeps the last good world and tracks on any missing, torn, stale or failed poll, shows an overlay (#stale) only after 5 s of bad polls or at once when the server says stale, disables commands while not live, keeps the last live markers through menu and grace snapshots of the same level, keys tracks on oot_id:seq (seq restarts every boot), ignores an empty track list for the same level, drops tracks when the level changes, guards each draw stage separately, and has one in-flight request per poll. Refresh the page; no map.bat restart. Backups are in RRMap\bak-flicker\. If the overlay says the game stopped exporting, the exporter is dead: UE4SS.log showed Lua::Registry::get_function_ref Ref was not function at 13:14:03 right after seq 103, and only a game restart brings it back.
 
+## Hub (Phase 5)
+
+- Files: `RRMap\hub.js` (the sidecar), `RRMap\bridge.js` (shared file-bridge code: snapshot reader, inbox lock and id rules, command allow-list, folder watcher), `RRMap\hubclient.js` (used by `server.js`), `RRMap\public\hub.html` + `hub.css` + `hubpage.js` (the status page at `/hub.html`). Node built-ins only.
+- Protocol is PLAN.txt 6.5: JSON lines on 127.0.0.1:4733 (`RRHUB_PORT`), max 64 KB a line. `hello` -> `challenge {nonce}` -> `auth {mac}` with mac = hex HMAC-SHA256(token, nonce + client_id); a bad mac gets "auth failed" and the socket is closed; anything else before auth closes it. Requests `ping`, `state`, `events`, `tail`, `sub`, `unsub`, `cmd`; a cmd answer carries `cmd_id` (the inbox id). Pushes `ev {seq, topic: world|tracks|events, data}`; a world over the line cap is sent as `{big: true, seq}` and clients read `world.json`. Idempotent on (client_id, id) for 2 minutes. A client with more than 1 MB queued is dropped. Non-loopback peers are refused.
+- `%APPDATA%\RROxBridge\hub.json` `{proto, port, pid, hub_id, started}`, no secret, written after listen. `hub.token` is 64 hex chars, created once, `icacls /inheritance:r /grant:r <user>:F`. The token is never logged, never in `/api/status`, never on a command line. On Windows a killed hub leaves `hub.json` behind; that is harmless (connect is refused, the map uses files, the next hub overwrites it).
+- `server.js` ipc mode: `RRMAP_IPC` or `RRMap\rrmap.json` `{"ipc": "auto"|"files"|"hub"}`, default `auto` (PLAN said `files` for the first release; `auto` was chosen because the fallback is automatic and tested, and `files` stays the panic switch). While the hub is connected, `/api/world` serves the hub's last pushed world (if under 3 s old) and `/api/command` goes through the hub with a 2.5 s timeout; a timeout is HTTP 503 "the hub did not confirm the command", never a silent re-send through the files. The client pings every 2 s and drops the hub after 5 s of silence (tested: 5.3 s for a frozen hub, 0.25 s for a killed one), then reconnects every 3 s. `send.bat` still writes the inbox directly under the same lock.
+- `/api/status` now also has `transport` (active, ipc, hub state, watch, last snapshot), `exporter` (state, seq, age, host, commands seen/done) and `rrworld_log` (path, last watchdog line, last 15 lines of `RRWorld.log`; path from `RRMAP_RRWORLD_LOG` or `rrmap.json` `rrworld_log`). All `/api/stream` requests need a loopback Host.
+- `map.bat` sets `RRHUB_QUIET=1` and runs `start "" /b node hub.js` so the hub shares the map window. `kill_map.bat` stops node running this folder's `server.js` or `hub.js`, or owning 4732 / 4733; only the map port decides its exit code. Hub log: `RRMap\logs\hub.log` (rotates at 1 MB, gitignored). `RRMap/rrmap.json` is gitignored too.
+- Tests (box, temp bridge, ports 47322/47333; also on the PC): files push, hub connect, hub world push, command via hub, inbox line written, bad Host refused, bad token rejected, unauthenticated request closed, idempotent repeat writes one line, kill hub -> files, frozen hub -> files, restart hub -> hub again, ipc files ignores a running hub, a 79 KB world served from the file. Backups: `RRMap\bak-phase5\`.
+
 ## Lua layout
 
 `RRWorld\Scripts\`: `config.lua`, `util.lua`, `ipc.lua`, `export.lua`, `commands.lua`, `main.lua`. Loaded from `Scripts\main.lua`. The live tick is 100 ms. World export is every 10 polls, or immediately after a command. Tracks every 15 s. Log line for a good boot: `ready: phase 2 commands`.
@@ -159,7 +171,7 @@ Phase 0, 1, and 2 source are committed and the 12:51 boot proved switch, regulat
 
 A later boot at 13:12 loaded Aurora Falls and exported through seq 103 at 13:14:03. The log then went quiet while `arr` was still running. Do not treat that as the current boot. Read `world.json` `boot_id`, `seq`, and `t` before believing any id or any "the exporter is dead" note.
 
-Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) and Phase 6 (pipe or socket) stay optional until he asks. Multiplayer web sharing and gamepad stay out.
+Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) is done (2026-12-06, see "Hub (Phase 5)"); checklist items 29–33 are not signed off. Phase 6 (pipe or socket) is next. Multiplayer web sharing and gamepad stay out.
 
 ## If something breaks
 
@@ -171,3 +183,4 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
 - Map says "Waiting for world.json" while the file exists: `t` is more than 8 seconds behind, or `complete` / `bytes` do not match the file length.
 - Map shows the wrong ground: Ground is set to an old bg6/bg11 option. Set it to Auto. If Auto shows nothing, check `/game/maps.json` loads and `art\game` exists; restart `map.bat` after a `server.js` change.
 - Port 4732 already in use: an old `node server.js` is still running. Run `RRMap\kill_map.bat` (or just `map.bat`, which calls it).
+- Hub trouble: put `{"ipc": "files"}` in `RRMap\rrmap.json` and rerun `map.bat`; the map is then exactly the file-only map. Read `RRMap\logs\hub.log`.

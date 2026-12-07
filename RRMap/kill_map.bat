@@ -16,20 +16,22 @@ $root = [string]$env:MAPROOT
 if (-not $root) { $root = Split-Path -Parent $env:MAPBAT }
 $root = $root.TrimEnd('\')
 $port = 4732
+$hubPort = 4733
 $marker = ($root + '\server.js').ToLower() -replace '/', '\'
+$hubMarker = ($root + '\hub.js').ToLower() -replace '/', '\'
 
 function Normalize-Cmd([string]$cmd) {
     if ([string]::IsNullOrEmpty($cmd)) { return '' }
     return (($cmd.ToLower() -replace '/', '\' -replace '"', '').Trim())
 }
 
-function Test-MapCommandLine([string]$cmd) {
+function Test-MapCommandLine([string]$cmd, [string]$want) {
     $n = Normalize-Cmd $cmd
     if ($n -eq '') { return $false }
-    return $n.Contains($marker)
+    return $n.Contains($want)
 }
 
-function Get-ListenPids {
+function Get-ListenPids([int]$port) {
     $ids = @()
     try {
         $rows = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
@@ -55,83 +57,89 @@ function Test-IsNode($proc) {
     return ($n -eq 'node.exe' -or $n -eq 'node')
 }
 
-Write-Host ("Looking for the RailLink map server in " + $root)
-Write-Host ""
-
-$targets = @{}
-
-$nodes = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue)
-foreach ($p in $nodes) {
-    if (Test-MapCommandLine $p.CommandLine) {
-        $targets[[int]$p.ProcessId] = "node.exe pid $($p.ProcessId) (command line has this folder's server.js)"
-    }
-}
-
-$listen = @(Get-ListenPids)
-$foreign = $false
-foreach ($id in $listen) {
-    $proc = Get-Proc $id
-    $name = if ($proc) { [string]$proc.Name } else { 'unknown' }
-    if (Test-IsNode $proc) {
-        if ($targets.ContainsKey($id)) {
-            $targets[$id] = "node.exe pid $id (this folder's server.js, listening on 127.0.0.1:$port)"
-        } else {
-            $targets[$id] = "node.exe pid $id (listening on 127.0.0.1:$port)"
+function Stop-RailLinkNode([string]$label, [string]$file, [string]$want, [int]$lport) {
+    # Returns 'free', 'busy' (port held by something else or a kill failed), so the caller can decide.
+    $targets = @{}
+    foreach ($p in $script:nodes) {
+        if (Test-MapCommandLine $p.CommandLine $want) {
+            $targets[[int]$p.ProcessId] = "node.exe pid $($p.ProcessId) (command line has this folder's $file)"
         }
-    } else {
-        Write-Host ("Port $port is in use by $name pid $id, not node. Leaving it alone.")
-        $foreign = $true
     }
-}
-
-$failed = $false
-if ($targets.Count -eq 0) {
-    Write-Host 'no map server running'
-} else {
-    foreach ($id in @($targets.Keys)) {
-        Write-Host ("Stopping " + $targets[$id])
-        $killed = $false
-        try {
-            Stop-Process -Id $id -Force -ErrorAction Stop
-            $killed = $true
-        } catch {
-            $proc = Get-Proc $id
-            if ($proc) {
-                try {
-                    $r = Invoke-CimMethod -InputObject $proc -MethodName Terminate -ErrorAction Stop
-                    if ($r.ReturnValue -eq 0) { $killed = $true }
-                    else { Write-Host ("Failed to kill pid " + $id + " (Terminate returned " + $r.ReturnValue + ")") }
-                } catch {
-                    Write-Host ("Failed to kill pid " + $id + ": " + $_.Exception.Message)
-                }
+    $foreign = $false
+    foreach ($id in @(Get-ListenPids $lport)) {
+        $proc = Get-Proc $id
+        $name = if ($proc) { [string]$proc.Name } else { 'unknown' }
+        if (Test-IsNode $proc) {
+            if ($targets.ContainsKey($id)) {
+                $targets[$id] = "node.exe pid $id (this folder's $file, listening on 127.0.0.1:$lport)"
             } else {
+                $targets[$id] = "node.exe pid $id (listening on 127.0.0.1:$lport)"
+            }
+        } else {
+            Write-Host ("Port $lport is in use by $name pid $id, not node. Leaving it alone.")
+            $foreign = $true
+        }
+    }
+    $failed = $false
+    if ($targets.Count -eq 0) {
+        Write-Host ("no " + $label + " running")
+    } else {
+        foreach ($id in @($targets.Keys)) {
+            Write-Host ("Stopping " + $label + ": " + $targets[$id])
+            $killed = $false
+            try {
+                Stop-Process -Id $id -Force -ErrorAction Stop
                 $killed = $true
+            } catch {
+                $proc = Get-Proc $id
+                if ($proc) {
+                    try {
+                        $r = Invoke-CimMethod -InputObject $proc -MethodName Terminate -ErrorAction Stop
+                        if ($r.ReturnValue -eq 0) { $killed = $true }
+                        else { Write-Host ("Failed to kill pid " + $id + " (Terminate returned " + $r.ReturnValue + ")") }
+                    } catch {
+                        Write-Host ("Failed to kill pid " + $id + ": " + $_.Exception.Message)
+                    }
+                } else {
+                    $killed = $true
+                }
+            }
+            if ($killed) {
+                Write-Host ("Killed pid " + $id)
+            } else {
+                $failed = $true
             }
         }
-        if ($killed) {
-            Write-Host ("Killed pid " + $id)
-        } else {
-            $failed = $true
+        Start-Sleep -Milliseconds 400
+        $until = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $until) {
+            $left = @()
+            foreach ($id in @($targets.Keys)) {
+                if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $left += $id }
+            }
+            if ($left.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 200
         }
     }
-    Start-Sleep -Milliseconds 400
-    $until = (Get-Date).AddSeconds(5)
-    while ((Get-Date) -lt $until) {
-        $left = @()
-        foreach ($id in @($targets.Keys)) {
-            if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $left += $id }
-        }
-        if ($left.Count -eq 0) { break }
-        Start-Sleep -Milliseconds 200
+    $still = @(Get-ListenPids $lport)
+    if ($still.Count -eq 0) {
+        Write-Host "Port $lport is now free."
+        if ($failed -or $foreign) { return 'busy' }
+        return 'free'
     }
+    Write-Host ("Port $lport is still in use by pid " + ($still -join ', ') + ".")
+    return 'busy'
 }
 
-$still = @(Get-ListenPids)
-if ($still.Count -eq 0) {
-    Write-Host "Port $port is now free."
-    if ($failed -or $foreign) { exit 1 }
-    exit 0
-} else {
-    Write-Host ("Port $port is still in use by pid " + ($still -join ', ') + ".")
-    exit 1
-}
+Write-Host ("Looking for the RailLink map server and hub in " + $root)
+Write-Host ""
+$script:nodes = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue)
+
+$mapState = Stop-RailLinkNode 'map server' 'server.js' $marker $port
+Write-Host ""
+$hubState = Stop-RailLinkNode 'hub' 'hub.js' $hubMarker $hubPort
+if ($hubState -ne 'free') { Write-Host "The hub port is not free; the map will use the file bridge." }
+
+# Only the map port decides the exit code: without the hub the map still works on files.
+if ($mapState -eq 'free') { exit 0 }
+exit 1

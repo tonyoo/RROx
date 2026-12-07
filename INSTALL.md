@@ -4,6 +4,7 @@ RailLink has two parts:
 
 - **RRWorld**: a UE4SS Lua mod inside the game. It writes the live world to `%APPDATA%\RROxBridge` and runs host commands from the inbox there.
 - **RRMap**: a local web map at http://127.0.0.1:4732/. It reads those files. It never starts or stops the game.
+- **Hub** (optional, Phase 5): `RRMap\hub.js`, a helper on 127.0.0.1:4733 that watches those files, pushes changes to the map and queues the map's commands. `map.bat` starts it. If it is not running, the map uses the files directly.
 
 Game install on this PC: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 is already attached. The mods folder is `...\arr\Binaries\Win64\ue4ss\Mods` (called `Mods` below).
 
@@ -36,8 +37,8 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 
 ## The map
 
-- **Start or restart:** double-click `RRMap\map.bat`. It first runs `kill_map.bat /nopause` (stops an old map server if one is running), then opens http://127.0.0.1:4732/ and runs `node server.js` in that window. Close the window to stop the server. Node.js must be installed.
-- **Stop only:** double-click `RRMap\kill_map.bat`. It stops only the node process that runs this folder's `server.js` or owns `127.0.0.1:4732`, never other node programs or non-node programs. It prints what it killed, or `no map server running`, and whether port 4732 is free. It pauses at the end; `kill_map.bat /nopause` does not.
+- **Start or restart:** double-click `RRMap\map.bat`. It first runs `kill_map.bat /nopause` (stops an old map server and hub if they are running), starts the hub in the same window, opens http://127.0.0.1:4732/ and runs `node server.js`. Close the window to stop both. Node.js must be installed.
+- **Stop only:** double-click `RRMap\kill_map.bat`. It stops only the node processes that run this folder's `server.js` or `hub.js`, or own `127.0.0.1:4732` / `127.0.0.1:4733`, never other node programs or non-node programs. It prints what it killed (or `no map server running` / `no hub running`) and whether ports 4732 and 4733 are free. It pauses at the end; `kill_map.bat /nopause` does not.
 - **After an update:** HTML, CSS or JS changes need only Ctrl+F5 in the browser. A `server.js` change needs `map.bat` again (it restarts the server itself). A Lua change needs a game restart.
 - The server binds `127.0.0.1` only. Writes (`/api/command`, `/api/names`) need a loopback Host/Origin and a JSON body.
 
@@ -64,6 +65,14 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 - Map names are saved on this PC in `RRMap\data\names.json` and show in the popup title, the Choose list and the hover tooltip, with the game name in small text. They are keyed by level, type, number and game name when that is unique, otherwise by the frame id, which only lasts until the game restarts.
 - **Also rename in game (host only):** tick it before Save to also change the name (and optionally the number) in the game. The map sends `rename_frame`; the popup then shows "In game: ..." or "Game rename failed: ...". When the game name changes, the map drops its own override. The box is greyed out when you are not hosting a loaded world, or when the game is still on an RRWorld build without rename (restart the game).
 
+### Status page and hub
+
+- Click **Status** in the map's top bar, or open http://127.0.0.1:4732/hub.html. It shows: which connection is active (hub or files), the hub's port and pid, whether the folder watch is on, the game exporter (live / in menu / loading / stale, seq, snapshot age, host or client, commands seen and done), the last watchdog line and the end of `RRWorld.log`, the last 50 events, and tools (Ping the game, open the map, raw status JSON).
+- **Ping the game** queues a `ping` command; with the game running and you hosting, an ack `pong` shows in Events.
+- The hub only listens on 127.0.0.1:4733 and only answers clients that prove they can read `%APPDATA%\RROxBridge\hub.token` (a random secret, readable only by your Windows user; it is never printed or logged). `hub.json` beside it says which port and pid the hub uses and holds no secret. Its log is `RRMap\logs\hub.log`.
+- **Panic switch:** create `RRMap\rrmap.json` containing `{"ipc": "files"}` and run `map.bat` again. The map then ignores the hub and works on the files alone, exactly as before Phase 5. Delete the file (or set `"auto"`) to use the hub again. If the hub stops or hangs, the map falls back to the files by itself within about 5 seconds and goes back to the hub when it returns.
+- The game side does not change: RRWorld still only reads and writes files. The hub never touches the game.
+
 ## Troubleshooting
 
 - **Map stuck on "Waiting for world.json":** the game is not exporting. Check that the game is in a world (not the menu) and that the grace period is over. Then read the end of `Mods\RRWorld\RRWorld.log`:
@@ -74,4 +83,6 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 - **A command never answers:** you are not the host, the id is from an older game session (ids change every load), or the exporter is stalled (see above).
 - **No supplies or no rename box:** restart the game so the current `export.lua` and `commands.lua` are loaded.
 - **Pencil greyed out:** the map server is older than the page; run `map.bat` again.
-- **Logs:** `Mods\RRWorld\RRWorld.log`, `ue4ss\UE4SS.log`, `Mods\RRAutoSave\RRAutoSave.log`, crashes in `%LOCALAPPDATA%\arr\Saved\Crashes`. Bridge files: `%APPDATA%\RROxBridge` (`world.json`, `world_tracks.json`, `inbox.jsonl`, `events.jsonl`). Do not delete `inbox.jsonl`.
+- **Status page says "Hub: off" with a note:** the hub is not running or `hub.token` could not be read. The map still works on the files. Run `map.bat` again to start the hub, and read `RRMap\logs\hub.log`.
+- **A command says "the hub did not confirm the command":** the hub stopped answering while the command was in flight. Look at Events before sending it again (it may already be queued). The map switches to the files within a few seconds.
+- **Logs:** `Mods\RRWorld\RRWorld.log`, `ue4ss\UE4SS.log`, `Mods\RRAutoSave\RRAutoSave.log`, `RRMap\logs\hub.log`, crashes in `%LOCALAPPDATA%\arr\Saved\Crashes`. Bridge files: `%APPDATA%\RROxBridge` (`world.json`, `world_tracks.json`, `inbox.jsonl`, `events.jsonl`, `hub.json`, `hub.token`). Do not delete `inbox.jsonl`.

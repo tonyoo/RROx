@@ -8,3 +8,5 @@ RRMap/extract/
 bak-*/
 # Map user data (custom names saved by the map)
 RRMap/data/
+RRMap/logs/
+RRMap/rrmap.json

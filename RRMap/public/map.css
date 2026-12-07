@@ -43,6 +43,15 @@ html, body {
   white-space: nowrap;
 }
 
+#hub-link {
+  flex: none;
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+#hub-link:hover { text-decoration: underline; }
+
 .spacer { flex: 1; }
 
 label.ground {

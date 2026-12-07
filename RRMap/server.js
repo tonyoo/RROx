@@ -1,5 +1,9 @@
 // Local map for RailLink. Reads the bridge files and appends inbox lines.
 // Binds 127.0.0.1 only. Does not launch the game.
+// Phase 5: when the localhost hub (hub.js) is running and ipc is "auto" or "hub", world pushes,
+// and commands go through it; otherwise (or the moment it stops answering) the file bridge is used.
+// Phase 6: the bridge folder is watched (fs.watch + 1 s poll) and changes are pushed to the page
+// over Server-Sent Events (/api/stream), so the page no longer has to poll on a timer.
 
 const http = require("http");
 const fs = require("fs");
@@ -13,9 +17,30 @@ const PUBLIC = path.join(ROOT, "public");
 const ART_ROOT = path.join(ROOT, "art");
 const BRIDGE = process.env.RRMAP_BRIDGE || path.join(process.env.APPDATA || ".", "RROxBridge");
 const REPO = path.resolve(ROOT, "..");
+const bridge = require("./bridge")(BRIDGE);
+const { readSnapshot, readEvents, buildCommand, appendCommand } = bridge;
+const { HubClient } = require("./hubclient");
+
+// ipc mode: "auto" (hub if it is running, files otherwise), "files" (never use the hub; the panic
+// switch), or "hub" (prefer the hub; still falls back to files when it is down so the map keeps working).
+// Set with RRMAP_IPC or RRMap\rrmap.json {"ipc": "files"}.
+function readSettings() {
+    try {
+        const doc = JSON.parse(fs.readFileSync(path.join(ROOT, "rrmap.json"), "utf8").replace(/^\uFEFF/, ""));
+        return doc && typeof doc === "object" ? doc : {};
+    } catch (e) {
+        return {};
+    }
+}
+const SETTINGS = readSettings();
+const IPC = (function () {
+    const v = String(process.env.RRMAP_IPC || SETTINGS.ipc || "auto").toLowerCase();
+    return v === "files" || v === "hub" ? v : "auto";
+})();
+const RRWORLD_LOG = process.env.RRMAP_RRWORLD_LOG || SETTINGS.rrworld_log ||
+    "E:\\SteamLibrary\\steamapps\\common\\Railroads Online\\arr\\Binaries\\Win64\\ue4ss\\Mods\\RRWorld\\RRWorld.log";
 
 const STALE_SECONDS = 8;
-const CONTROLS = new Set(["regulator", "brake", "reverser", "whistle", "handvalve"]);
 const TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -108,147 +133,13 @@ function ensureArt() {
     ensureSet("bg6");
 }
 
-function readSnapshot(name) {
-    const full = path.join(BRIDGE, name);
-    let buf;
-    try {
-        buf = fs.readFileSync(full);
-    } catch (e) {
-        if (e.code === "ENOENT") return { missing: true };
-        return { error: e.message };
-    }
-    let data;
-    try {
-        data = JSON.parse(buf.toString("utf8"));
-    } catch (e) {
-        return { torn: true };
-    }
-    const actual = String(buf.length).padStart(10, "0");
-    if (!data || data.complete !== true || String(data.bytes) !== actual) return { torn: true };
-    return { data: data };
-}
 
-function sleep(ms) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
-function withInboxLock(fn) {
-    fs.mkdirSync(BRIDGE, { recursive: true });
-    const lock = path.join(BRIDGE, "inbox.lock");
-    const deadline = Date.now() + 2000;
-    let fd = null;
-    while (Date.now() < deadline) {
-        try {
-            fd = fs.openSync(lock, "wx");
-            fs.writeSync(fd, String(process.pid));
-            break;
-        } catch (e) {
-            try {
-                const st = fs.statSync(lock);
-                if (Date.now() - st.mtimeMs > 5000) fs.unlinkSync(lock);
-            } catch (err) {}
-            sleep(40);
-        }
-    }
-    if (fd === null) throw new Error("inbox is busy");
-    try {
-        return fn();
-    } finally {
-        fs.closeSync(fd);
-        try { fs.unlinkSync(lock); } catch (e) {}
-    }
-}
 
-function nextId() {
-    let last = 0;
-    try {
-        const seq = JSON.parse(fs.readFileSync(path.join(BRIDGE, "ipc_seq.json"), "utf8"));
-        ["last_seen_id", "last_done_id"].forEach(function (name) {
-            const n = Number(seq[name]);
-            if (Number.isFinite(n) && n > last) last = n;
-        });
-    } catch (e) {}
-    try {
-        const text = fs.readFileSync(path.join(BRIDGE, "inbox.jsonl"), "utf8");
-        text.split(/\n/).forEach(function (line) {
-            const m = line.match(/"id"\s*:\s*(\d+)/);
-            if (m) last = Math.max(last, Number(m[1]));
-        });
-    } catch (e) {}
-    return last + 1;
-}
 
-function hexId(value) {
-    const id = String(value == null ? "" : value).replace(/[^0-9A-Fa-f]/g, "").toUpperCase();
-    if (!id) throw new Error("bad id");
-    return id;
-}
 
-function buildCommand(body) {
-    const cmd = body && body.cmd;
-    const args = body && body.args || {};
-    if (cmd === "switch") {
-        const state = Number(args.state);
-        if (!Number.isInteger(state) || state < 0 || state > 6) throw new Error("bad switch state");
-        return { cmd: "switch", args: { id: hexId(args.id), state: state } };
-    }
-    if (cmd === "engine_control") {
-        const control = String(args.control || "");
-        const value = Number(args.value);
-        if (!CONTROLS.has(control) || !Number.isFinite(value)) throw new Error("bad engine control");
-        return { cmd: "engine_control", args: { id: hexId(args.id), control: control, value: value } };
-    }
-    if (cmd === "rename_frame") {
-        // In-game rename (host only; RRWorld checks is_host). Same text rules as map-side names.
-        const out = { id: hexId(args.id) };
-        ["name", "number"].forEach(function (k) {
-            if (args[k] === undefined || args[k] === null) return;
-            if (typeof args[k] !== "string" && typeof args[k] !== "number") throw new Error("bad " + k);
-            const v = stripControls(args[k]).trim();
-            if (Array.from(v).length > NAME_MAX) throw new Error(k + " too long (max " + NAME_MAX + ")");
-            out[k] = v;
-        });
-        if (out.name === undefined && out.number === undefined) throw new Error("nothing to rename");
-        return { cmd: "rename_frame", args: out };
-    }
-    if (cmd === "teleport") {
-        const x = Number(args.x);
-        const y = Number(args.y);
-        const z = Number(args.z);
-        if (![x, y, z].every(Number.isFinite)) throw new Error("bad teleport");
-        return { cmd: "teleport", args: { x: x, y: y, z: z } };
-    }
-    throw new Error("command not available");
-}
 
-function appendCommand(built) {
-    return withInboxLock(function () {
-        const id = nextId();
-        const ts = Math.floor(Date.now() / 1000);
-        const line = JSON.stringify({ v: 1, id: id, ts: ts, cmd: built.cmd, args: built.args });
-        if (Buffer.byteLength(line) > 4096) throw new Error("line too long");
-        fs.appendFileSync(path.join(BRIDGE, "inbox.jsonl"), line + "\n");
-        return { id: id, ts: ts, cmd: built.cmd, line: line };
-    });
-}
 
-function readEvents(after) {
-    let text = "";
-    try {
-        text = fs.readFileSync(path.join(BRIDGE, "events.jsonl"), "utf8");
-    } catch (e) {
-        return [];
-    }
-    const out = [];
-    text.split(/\n/).forEach(function (line) {
-        if (!line) return;
-        try {
-            const row = JSON.parse(line);
-            if (Number(row.seq) > after) out.push(row);
-        } catch (e) {}
-    });
-    return out.slice(-50);
-}
 
 function send(res, code, body, type) {
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
@@ -312,6 +203,125 @@ function artFile(urlPath) {
 
 ensureArt();
 
+// ---- push: watcher (files) or hub, fanned out to the page over SSE ----
+const sseClients = new Set();
+const SSE_MAX = 32;
+let pushSeq = 0;
+let hubWorld = null;      // last world pushed by the hub (only used while the hub is connected)
+let hubWorldAt = 0;
+let lastWorldSeen = null; // {seq, t, boot_id, via, at}
+
+function ssePush(event, data) {
+    pushSeq += 1;
+    const text = "id: " + pushSeq + "\nevent: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
+    sseClients.forEach(function (res) {
+        if (res.writableLength > 262144) { res.destroy(); sseClients.delete(res); return; }
+        res.write(text);
+    });
+}
+
+function hubActive() {
+    return IPC !== "files" && hub && hub.state === "connected";
+}
+
+function activeTransport() {
+    return hubActive() ? "hub" : "files";
+}
+
+function noteWorld(d, via) {
+    lastWorldSeen = { seq: d.seq, t: d.t, boot_id: d.boot_id, via: via, at: Date.now() };
+    ssePush("world", { seq: d.seq, t: d.t, via: via });
+}
+
+const watcher = new bridge.BridgeWatcher({ pollMs: 1000 });
+watcher.on("world", function (d) { if (!hubActive()) noteWorld(d, "files"); });
+watcher.on("tracks", function (t) { if (!hubActive()) ssePush("tracks", { seq: t.seq, via: "files" }); });
+watcher.on("events", function (rows) { if (!hubActive()) ssePush("events", { count: rows.length, via: "files" }); });
+watcher.on("warn", function () {});
+watcher.start();
+
+const hub = IPC === "files" ? null : new HubClient(BRIDGE, { client: "rrmap" });
+if (hub) {
+    hub.on("ev", function (topic, data) {
+        if (topic === "world") {
+            if (data.world) { hubWorld = data.world; hubWorldAt = Date.now(); noteWorld(data.world, "hub"); }
+            else { hubWorld = null; ssePush("world", { seq: data.seq, t: data.t, via: "hub" }); }
+        } else if (topic === "tracks") ssePush("tracks", { seq: data.seq, via: "hub" });
+        else if (topic === "events") ssePush("events", { count: (data.rows || []).length, via: "hub" });
+    });
+    hub.on("up", function () { console.log("Hub connected; transport hub"); ssePush("status", statusLite()); });
+    hub.on("down", function (why) { hubWorld = null; console.log("Hub lost (" + why + "); transport files"); ssePush("status", statusLite()); });
+    hub.start();
+}
+
+function statusLite() {
+    return { transport: activeTransport(), ipc: IPC, push: "sse", watching: watcher.watching };
+}
+
+setInterval(function () { ssePush("status", statusLite()); }, 2000);
+
+function tailFile(file, maxBytes) {
+    let fd;
+    try {
+        const st = fs.statSync(file);
+        const len = Math.min(st.size, maxBytes);
+        const buf = Buffer.alloc(len);
+        fd = fs.openSync(file, "r");
+        fs.readSync(fd, buf, 0, len, st.size - len);
+        return { text: buf.toString("utf8"), mtime: st.mtimeMs };
+    } catch (e) {
+        return null;
+    } finally {
+        if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {}
+    }
+}
+
+function rrworldLog() {
+    const tail = tailFile(RRWORLD_LOG, 16384);
+    if (!tail) return { found: false, path: RRWORLD_LOG };
+    const lines = tail.text.split(/\r?\n/).filter(Boolean).slice(1).map(stripControls);
+    let watchdog = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (/watchdog/i.test(lines[i])) { watchdog = lines[i]; break; }
+    }
+    return {
+        found: true,
+        path: RRWORLD_LOG,
+        age_s: Math.round((Date.now() - tail.mtime) / 1000),
+        watchdog: watchdog,
+        tail: lines.slice(-15),
+    };
+}
+
+function exporterStatus() {
+    const snap = readSnapshot("world.json");
+    if (snap.missing) return { state: "no world.json yet" };
+    if (!snap.data) return { state: "snapshot being written" };
+    const d = snap.data;
+    const age = Math.floor(Date.now() / 1000) - Number(d.t);
+    let state = "live";
+    if (d.in_menu) state = "in menu";
+    else if (d.grace) state = "loading";
+    if (Number.isFinite(age) && age > STALE_SECONDS) state = "stale (game closed or exporter stopped)";
+    const ipc = d.ipc && typeof d.ipc === "object" ? d.ipc : {};
+    return {
+        state: state,
+        seq: d.seq,
+        age_s: Number.isFinite(age) ? age : null,
+        boot_id: d.boot_id,
+        level: d.level || null,
+        host: d.host === undefined ? null : !!d.host,
+        frames: Array.isArray(d.frames) ? d.frames.length : null,
+        last_seen_id: ipc.last_seen_id === undefined ? null : ipc.last_seen_id,
+        last_done_id: ipc.last_done_id === undefined ? null : ipc.last_done_id,
+        players: Array.isArray(d.players) ? d.players.length : null,
+    };
+}
+
+function hostOk(req) {
+    return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(req.headers.host || ""));
+}
+
 const server = http.createServer(async function (req, res) {
     try {
         const url = new URL(req.url, "http://127.0.0.1");
@@ -325,12 +335,41 @@ const server = http.createServer(async function (req, res) {
                 },
                 host: HOST,
                 port: PORT,
+                transport: {
+                    active: activeTransport(),
+                    ipc: IPC,
+                    push: "sse",
+                    sse_clients: sseClients.size,
+                    watch: watcher.status(),
+                    hub: hub ? hub.status() : { state: "disabled (ipc files)" },
+                    last_world: lastWorldSeen ? Object.assign({}, lastWorldSeen, { ms_ago: Date.now() - lastWorldSeen.at }) : null,
+                },
+                exporter: exporterStatus(),
+                rrworld_log: rrworldLog(),
+                server_pid: process.pid,
             });
+            return;
+        }
+        if (req.method === "GET" && url.pathname === "/api/stream") {
+            if (!hostOk(req)) throw new Error("bad host");
+            if (sseClients.size >= SSE_MAX) { sendJson(res, 503, { error: "too many streams" }); return; }
+            res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-store",
+                "Connection": "keep-alive",
+                "X-Content-Type-Options": "nosniff",
+            });
+            res.write("retry: 2000\n\n");
+            res.write("event: status\ndata: " + JSON.stringify(statusLite()) + "\n\n");
+            sseClients.add(res);
+            req.on("close", function () { sseClients.delete(res); });
             return;
         }
         if (req.method === "GET" && (url.pathname === "/api/world" || url.pathname === "/api/tracks")) {
             const name = url.pathname === "/api/world" ? "world.json" : "world_tracks.json";
-            const snap = readSnapshot(name);
+            let snap;
+            if (name === "world.json" && hubActive() && hubWorld && Date.now() - hubWorldAt < 3000) snap = { data: hubWorld };
+            else snap = readSnapshot(name);
             if (snap.missing) {
                 sendJson(res, 200, { waiting: true, reason: "missing" });
                 return;
@@ -373,7 +412,21 @@ const server = http.createServer(async function (req, res) {
             let body;
             try { body = JSON.parse(text || "{}"); } catch (e) { throw new Error("bad json"); }
             const built = buildCommand(body);
+            if (hubActive()) {
+                let r;
+                try {
+                    r = await hub.request({ op: "cmd", cmd: built.cmd, args: built.args }, 2500);
+                } catch (e) {
+                    // Do not silently re-send through the files: the hub may already have queued it.
+                    sendJson(res, 503, { error: "the hub did not confirm the command (" + e.message + "); check the events list before sending it again" });
+                    return;
+                }
+                if (!r.ok) throw new Error(r.msg || "hub refused the command");
+                sendJson(res, 200, { id: r.cmd_id, ts: r.ts, cmd: r.cmd, via: "hub" });
+                return;
+            }
             const sent = appendCommand(built);
+            sent.via = "files";
             sendJson(res, 200, sent);
             return;
         }
@@ -399,4 +452,5 @@ const server = http.createServer(async function (req, res) {
 server.listen(PORT, HOST, function () {
     console.log("RailLink map at http://" + HOST + ":" + PORT + "/");
     console.log("Bridge " + BRIDGE);
+    console.log("IPC " + IPC + (IPC === "files" ? " (hub disabled)" : " (hub used when running, files otherwise)") + "; push SSE; watch " + (watcher.watching ? "on" : "off"));
 });

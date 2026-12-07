@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RailLink status</title>
+<link rel="stylesheet" href="/hub.css">
+</head>
+<body>
+<header id="bar">
+  <strong>RailLink</strong>
+  <span id="headline">Loading status</span>
+  <span class="spacer"></span>
+  <a href="/" title="Open the map">Map</a>
+</header>
+<main>
+  <section class="card">
+    <h2>Connection</h2>
+    <dl id="transport-list"></dl>
+  </section>
+  <section class="card">
+    <h2>Game exporter</h2>
+    <dl id="exporter-list"></dl>
+  </section>
+  <section class="card wide">
+    <h2>RRWorld log</h2>
+    <p id="log-meta" class="muted"></p>
+    <p id="watchdog"></p>
+    <pre id="log-tail"></pre>
+  </section>
+  <section class="card wide">
+    <h2>Events</h2>
+    <ol id="events"></ol>
+  </section>
+  <section class="card wide">
+    <h2>Tools</h2>
+    <div class="tools">
+      <button id="ping" type="button" title="Queue a ping command; the game answers in the events list">Ping the game</button>
+      <a class="button" href="/" target="_blank" rel="noopener">Open the map</a>
+      <a class="button" href="/api/status" target="_blank" rel="noopener">Raw status JSON</a>
+    </div>
+    <p id="tool-result" class="muted"></p>
+    <ul class="muted">
+      <li><code>map.bat</code> starts the hub and the map server (it stops old copies first).</li>
+      <li><code>kill_map.bat</code> stops the map server and the hub.</li>
+      <li>Panic switch: put <code>{"ipc": "files"}</code> in <code>RRMap\rrmap.json</code> and run <code>map.bat</code> again to ignore the hub.</li>
+    </ul>
+  </section>
+</main>
+<script src="/hubpage.js"></script>
+</body>
+</html>

@@ -40,3 +40,11 @@ Phase 4 — docs.
 
 27. On a backup copy of mods.txt, follow INSTALL.md from "Install RRWorld" in one sitting. RRWorld.log shows the ready lines and world.json updates.
 28. Set RRWorld : 0, restart: no RRWorld.log lines and no world.json updates; RRAutoSave's line is unchanged. Set it back to 1.
+
+Phase 5 — localhost hub. Run map.bat (it starts the hub), Ctrl+F5 the page.
+
+29. Click Status in the top bar. The status page says Active: Hub, Hub connected on 127.0.0.1:4733, Folder watch on. With the game closed the exporter says stale; in a loaded world it says live with seq climbing and Role host.
+30. As host in a loaded world, Status > Ping the game. "Ping queued as #N via hub", and Events shows the ack pong within about a second. Flip a switch on the map; it flips in the game as before.
+31. Run kill_map.bat, then start only the map (node server.js in RRMap) without the hub: the status page says Active: Files within about 5 seconds and the map keeps working. Run map.bat again: Active: Hub.
+32. Put {"ipc": "files"} in RRMap\rrmap.json and run map.bat: Active: Files, ipc setting files, even though the hub runs. Delete rrmap.json and run map.bat again.
+33. Search RRMap\logs\hub.log and the status JSON for the text inside %APPDATA%\RROxBridge\hub.token: it is not there.
