@@ -24,4 +24,10 @@ return {
     -- Host only, once per world load, after the grace period: apply the locomotive brake
     -- (SetBrakeValue 1.0). Tenders, freight and cabooses are left alone. Restart the game after changing this.
     auto_brake_locos_on_load = true,
+    -- Stuck-car rescue from the map (host only): uncouple, then rerail or delete-and-respawn one car.
+    -- Off by default. Back up %LOCALAPPDATA%\arr\Saved\SaveGames before turning it on. Restart the game after changing.
+    allow_rescue_car = false,
+    -- The State value sent to ServerSetRaycastCoupler to open a coupler. false is the best guess (spawned
+    -- cars use true for a closed coupler); flip it only if the first test shows couplers closing instead.
+    rescue_uncouple_state = false,
 }

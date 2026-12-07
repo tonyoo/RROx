@@ -414,3 +414,19 @@ i.csw { display: inline-block; width: 22px; height: 10px; flex: none; border: 2p
 .cargo-icon { width: 18px; height: 18px; object-fit: contain; vertical-align: middle; margin-right: 6px; }
 .cargo-icon.letter { display: inline-grid; place-items: center; border-radius: 4px; background: #3a463c; color: var(--ink); font-size: 11px; font-weight: 700; }
 img.cargo-icon { background: #ece6d6; border-radius: 3px; padding: 1px; }
+
+/* stuck-car rescue (XZX-24) */
+.rescue { margin-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px; }
+.rescue-open { width: 100%; }
+.rescue-form { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.rescue-choice { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; }
+.rescue-choice span { display: flex; flex-direction: column; }
+.rescue-choice small { opacity: 0.75; font-size: 11px; line-height: 1.3; }
+.rescue-choice.risky strong, .rescue-question.risky { color: #ff8a7a; }
+.rescue-save { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; }
+.rescue-warn { color: #f0c36a; }
+.rescue-question { font-size: 13px; line-height: 1.4; margin: 0; }
+button.danger { background: #8a2a20; border-color: #c0392b; color: #fff; }
+.rescue-result.ok { color: #8fd18f; }
+.rescue-result.bad { color: #ff8a7a; }
+.rescue-off { opacity: 0.8; }

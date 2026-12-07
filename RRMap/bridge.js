@@ -8,6 +8,7 @@ const path = require("path");
 const { EventEmitter } = require("events");
 
 const CONTROLS = new Set(["regulator", "brake", "reverser", "whistle", "handvalve", "generator"]);
+const RESCUE_MODES = new Set(["rerail_nearest", "rerail_first", "respawn"]);
 const NAME_MAX = 40;
 
 function stripControls(value) {
@@ -112,6 +113,13 @@ module.exports = function makeBridge(BRIDGE) {
             if (!Number.isFinite(value)) throw new Error("bad brake value");
             const scope = args.scope === "train" ? "train" : "car";
             return { cmd: "set_car_brake", args: { id: hexId(args.id), value: Math.max(0, Math.min(1, value)), scope: scope } };
+        }
+        if (cmd === "rescue_car") {
+            // Stuck-car rescue (host only; RRWorld also needs config.allow_rescue_car = true). Uncouples, then
+            // rerails (nearest plain track or the highest-numbered track) or deletes and respawns the car.
+            const mode = String(args.mode || "rerail_nearest");
+            if (!RESCUE_MODES.has(mode)) throw new Error("bad rescue mode");
+            return { cmd: "rescue_car", args: { id: hexId(args.id), mode: mode, save_first: args.save_first === true } };
         }
         if (cmd === "rename_frame") {
             // In-game rename (host only; RRWorld checks is_host). Same text rules as map-side names.

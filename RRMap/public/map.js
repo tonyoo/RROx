@@ -2242,6 +2242,7 @@
             sendCommand("engine_control", { id: item.id, control: "whistle", value: v });
         });
         addValveSliders(item, enabled);
+        addRescueBox(item);
         if (!enabled) {
             panelBody.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
             var note = document.createElement("p");
@@ -2291,6 +2292,147 @@
         box.appendChild(result);
     }
 
+    // ---- Stuck-car rescue (XZX-24) ------------------------------------------------------------
+    // "Rescue car..." in car and loco popups. Mode choice, then a confirm step. Host only; RRWorld must be
+    // on a build with features.rescue_car, which is only true when config.allow_rescue_car is set.
+    var RESCUE_CHOICES = [
+        { mode: "rerail_nearest", label: "Put it back on the nearest track", note: "Safest. Moves only this car onto the closest free plain track.", risky: false },
+        { mode: "rerail_first", label: "Put it on the first track", note: "Moves the car onto the highest-numbered plain track piece (can be far away).", risky: false },
+        { mode: "respawn", label: "Delete and respawn it (risky)", note: "Deletes the car and spawns a copy with the same type, name, number, paint, supplies and freight on the nearest free track. It gets a new id. If the spawn fails, the car is gone until you load a backup.", risky: true }
+    ];
+    function rescueWhy() {
+        if (features().rescue_car !== true) return "Rescue is off. To turn it on: set allow_rescue_car = true in RRWorld\\Scripts\\config.lua and in the game copy (Mods\\RRWorld\\Scripts\\config.lua), back up %LOCALAPPDATA%\\arr\\Saved\\SaveGames, then restart the game.";
+        if (!canCommand()) return "Rescue works when this process is the host in a loaded world.";
+        return "";
+    }
+    function rescueLabel(mode) {
+        var c = RESCUE_CHOICES.filter(function (r) { return r.mode === mode; })[0];
+        return c ? c.label : mode;
+    }
+    function addRescueBox(item) {
+        var box = document.createElement("div");
+        box.className = "rescue";
+        panelBody.appendChild(box);
+        var why = rescueWhy();
+        var open = document.createElement("button");
+        open.type = "button";
+        open.className = "rescue-open";
+        open.textContent = "Rescue car\u2026";
+        open.disabled = !!why;
+        open.title = why || "Uncouple this car, then put it back on the track or respawn it (host only).";
+        box.appendChild(open);
+        if (why) {
+            var off = document.createElement("p");
+            off.className = "note small rescue-off";
+            off.textContent = why;
+            box.appendChild(off);
+            return;
+        }
+        var form = document.createElement("div");
+        form.className = "rescue-form";
+        form.hidden = true;
+        box.appendChild(form);
+        var result = document.createElement("p");
+        result.className = "note small rescue-result";
+        result.hidden = true;
+        box.appendChild(result);
+        var chosen = "rerail_nearest";
+        function renderChoose() {
+            form.textContent = "";
+            var warn = document.createElement("p");
+            warn.className = "note small rescue-warn";
+            warn.textContent = "Back up %LOCALAPPDATA%\\arr\\Saved\\SaveGames first. Both couplers are opened before anything moves. Try it on a spare car first.";
+            form.appendChild(warn);
+            RESCUE_CHOICES.forEach(function (c) {
+                var lab = document.createElement("label");
+                lab.className = "rescue-choice" + (c.risky ? " risky" : "");
+                var r = document.createElement("input");
+                r.type = "radio";
+                r.name = "rescue-mode";
+                r.value = c.mode;
+                r.checked = c.mode === chosen;
+                r.addEventListener("change", function () { if (r.checked) chosen = c.mode; });
+                var t = document.createElement("span");
+                var strong = document.createElement("strong");
+                strong.textContent = c.label;
+                var small = document.createElement("small");
+                small.textContent = c.note;
+                t.appendChild(strong);
+                t.appendChild(small);
+                lab.appendChild(r);
+                lab.appendChild(t);
+                form.appendChild(lab);
+            });
+            var saveLab = document.createElement("label");
+            saveLab.className = "rescue-save";
+            var saveBox = document.createElement("input");
+            saveBox.type = "checkbox";
+            saveBox.className = "rescue-save-box";
+            var saveTxt = document.createElement("span");
+            saveTxt.textContent = "Save the game to slot RRLink1 first (the game's normal save, not an autosave; the rescue stops if the save fails)";
+            saveLab.appendChild(saveBox);
+            saveLab.appendChild(saveTxt);
+            form.appendChild(saveLab);
+            var row = document.createElement("div");
+            row.className = "actions";
+            var next = document.createElement("button");
+            next.type = "button";
+            next.textContent = "Continue";
+            next.className = "rescue-next";
+            var cancel = document.createElement("button");
+            cancel.type = "button";
+            cancel.textContent = "Cancel";
+            cancel.addEventListener("click", function () { form.hidden = true; open.disabled = false; });
+            next.addEventListener("click", function () { renderConfirm(saveBox.checked); });
+            row.appendChild(next);
+            row.appendChild(cancel);
+            form.appendChild(row);
+        }
+        function renderConfirm(saveFirst) {
+            form.textContent = "";
+            var c = RESCUE_CHOICES.filter(function (r) { return r.mode === chosen; })[0];
+            var q = document.createElement("p");
+            q.className = "rescue-question" + (c.risky ? " risky" : "");
+            q.textContent = (c.risky ? "Delete and respawn " : "Rescue ") + frameTitle(item) + "? " + c.note +
+                (saveFirst ? " The game saves to RRLink1 first." : " No save is made first.") + " This cannot be undone from the map.";
+            form.appendChild(q);
+            var row = document.createElement("div");
+            row.className = "actions";
+            var yes = document.createElement("button");
+            yes.type = "button";
+            yes.className = "rescue-confirm" + (c.risky ? " danger" : "");
+            yes.textContent = c.risky ? "Yes, delete and respawn" : "Yes, rescue it";
+            var back = document.createElement("button");
+            back.type = "button";
+            back.textContent = "Back";
+            back.addEventListener("click", renderChoose);
+            yes.addEventListener("click", function () {
+                yes.disabled = true;
+                back.disabled = true;
+                result.hidden = false;
+                result.textContent = "Sending rescue_car (" + rescueLabel(chosen) + ")\u2026";
+                sendCommand("rescue_car", { id: item.id, mode: chosen, save_first: !!saveFirst }, {
+                    timeoutMs: 15000,
+                    onAck: function (ev) {
+                        form.hidden = true;
+                        open.disabled = false;
+                        if (!ev) { result.textContent = "No answer from the game within 15 s. Check events and RRWorld.log before trying again."; return; }
+                        result.textContent = (ev.ok ? "Done: " : "Failed: ") + (ev.msg || "");
+                        result.className = "note small rescue-result " + (ev.ok ? "ok" : "bad");
+                    }
+                });
+            });
+            row.appendChild(yes);
+            row.appendChild(back);
+            form.appendChild(row);
+        }
+        open.addEventListener("click", function () {
+            open.disabled = true;
+            form.hidden = false;
+            renderChoose();
+        });
+    }
+
     function openCar(item) {
         selection = item;
         showPanel(frameName(item, prettyType(item) || "Car"));
@@ -2308,6 +2450,7 @@
             renderSupplies(item, suppliesEl);
         }
         addBrakeToggle(item);
+        addRescueBox(item);
         renderConsist();
         renderLists();
         dirty = true;

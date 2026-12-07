@@ -1,4 +1,4 @@
--- Host commands from inbox.jsonl. Every attempt gets an ack.
+-- Host commands from inbox.jsonl. Every attempt gets an ack (rescue_car acks when its job ends).
 
 local GM_CLASSES = { "arrGameModeBase", "ARRGameModeBase", "arrGameMode", "ARRGameMode" }
 local PLAYER_CLASSES = { "SCharacter", "ASCharacter" }
@@ -428,7 +428,479 @@ return function(config, util, ipc, export)
         return true, string.format("car brake %s via %s, %s%s", fmt(value), tostring(method_used), read, note)
     end
 
-    local function run(cmd, args, gm)
+    -- ---- rescue_car (XZX-24) ------------------------------------------------------------------
+    -- Host only, and only when config.allow_rescue_car is true (default false). One rescue at a time.
+    -- Every mode first opens both couplers with ASCharacter:ServerSetRaycastCoupler (the only raycast
+    -- RPC allowed, for this feature only). Then:
+    --   rerail_nearest: ServerSetSimcarRerailInProgress(car, true), ServerRerailFramecarToNewLocation to the
+    --                   nearest free point on plain track, then ServerSetSimcarRerailInProgress(car, false).
+    --   rerail_first:   the same, onto the middle of the plain track with the highest name suffix.
+    --   respawn:        ServerUnregisterAndDestroyCar, then ARRGameModeBase:SpawnFrameCar with the car's type,
+    --                   name, number, paint, smokestack, headlight, supplies and freight, brake on, onto the
+    --                   nearest free track point; AddFrameCarToList only when the game state list is readable
+    --                   and the new car is missing from it.
+    -- Never K2_SetActorLocation, never AutoSaveGame. Steps that need the game to settle run on later ticks;
+    -- the command's single ack is written when the job ends, with every step in the message.
+    local RESCUE_MODES = { rerail_nearest = true, rerail_first = true, respawn = true }
+    local RAIL_TYPES = { [1] = true, [2] = true, [6] = true, [7] = true, Ballast = true, Bridge = true, Track = true, Tunnel = true }
+    local OCCUPIED_CM = 900          -- another car's centre this close to a target point makes it "occupied"
+    local RERAIL_OK_CM = 300         -- readback distance that counts as "on the target"
+    local RERAIL_WAIT_TICKS = 3      -- first readback after ~300 ms
+    local RERAIL_MAX_TICKS = 20      -- give up waiting for the position after ~2 s
+    local RESPAWN_MAX_TICKS = 30
+    local GS_CLASSES = { "arrGameStateBase", "ARRGameStateBase", "arrGameState", "ARRGameState" }
+    local DEFER = {}
+    local job = nil
+
+    local atan2 = math.atan2 or math.atan
+
+    local function vec3(obj, prop)
+        local x, y, z = util.prop_xyz(obj, prop)
+        if x == nil then return nil end
+        return { x = x, y = y or 0, z = z or 0 }
+    end
+
+    local function make_text(s)
+        if type(FText) == "function" then
+            local ok, t = pcall(FText, s)
+            if ok and t ~= nil then return t end
+        end
+        return s
+    end
+
+    local function obj_name(obj)
+        local ok, s = pcall(function() return obj:GetFName():ToString() end)
+        if ok and s ~= nil then return tostring(s) end
+        local full = util.safe_name(obj)
+        return full:match("([^%.:]+)$") or full
+    end
+
+    local function name_suffix(obj)
+        local n = obj_name(obj)
+        return tonumber(n:match("_(%d+)$") or n:match("(%d+)$")) or -1, n
+    end
+
+    local function rail_track(obj)
+        local raw_switch = util.read(obj, "bIsSwitch")
+        if raw_switch == true or raw_switch == 1 then return nil end
+        local t = util.read_enum(obj, "splineTrackType")
+        if t ~= nil and not RAIL_TYPES[t] then return nil end
+        local cls = util.class_name(obj):lower()
+        if cls:find("switch", 1, true) or cls:find("turntable", 1, true) or cls:find("bumper", 1, true)
+            or cls:find("coaling", 1, true) or cls:find("cross", 1, true) then return nil end
+        local a = vec3(obj, "StartLocation")
+        local b = vec3(obj, "endlocation")
+        if not a or not b then return nil end
+        local chord = math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
+        if chord < 100 then return nil end
+        local ta = vec3(obj, "StartTangent")
+        local tb = vec3(obj, "EndTangent")
+        if ta and tb then
+            local tl = math.sqrt(ta.x ^ 2 + ta.y ^ 2) + math.sqrt(tb.x ^ 2 + tb.y ^ 2)
+            if tl > chord * 8 then ta, tb = nil, nil end
+        else
+            ta, tb = nil, nil
+        end
+        return { obj = obj, a = a, b = b, ta = ta, tb = tb, chord = chord }
+    end
+
+    -- Point and direction on a track: the same cubic (tangent / 3 handles) the map draws.
+    local function track_at(t, u)
+        local a, b = t.a, t.b
+        if not t.ta then
+            return a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u, b.x - a.x, b.y - a.y
+        end
+        local c1x, c1y, c1z = a.x + t.ta.x / 3, a.y + t.ta.y / 3, a.z + t.ta.z / 3
+        local c2x, c2y, c2z = b.x - t.tb.x / 3, b.y - t.tb.y / 3, b.z - t.tb.z / 3
+        local o = 1 - u
+        local x = o * o * o * a.x + 3 * o * o * u * c1x + 3 * o * u * u * c2x + u * u * u * b.x
+        local y = o * o * o * a.y + 3 * o * o * u * c1y + 3 * o * u * u * c2y + u * u * u * b.y
+        local z = o * o * o * a.z + 3 * o * o * u * c1z + 3 * o * u * u * c2z + u * u * u * b.z
+        local dx = 3 * o * o * (c1x - a.x) + 6 * o * u * (c2x - c1x) + 3 * u * u * (b.x - c2x)
+        local dy = 3 * o * o * (c1y - a.y) + 6 * o * u * (c2y - c1y) + 3 * u * u * (b.y - c2y)
+        return x, y, z, dx, dy
+    end
+
+    local function norm_deg(d)
+        d = d % 360
+        if d > 180 then d = d - 360 end
+        return d
+    end
+
+    -- Track yaw, flipped by 180 when that is closer to the car's own heading.
+    local function pick_yaw(dx, dy, car_yaw)
+        local yaw = math.deg(atan2(dy, dx))
+        if type(car_yaw) == "number" and math.abs(norm_deg(car_yaw - yaw)) > 90 then yaw = yaw + 180 end
+        return norm_deg(yaw)
+    end
+
+    local function others_positions(car)
+        local own = util.id_of(car)
+        local out = {}
+        local list = util.find_first(FRAME_CLASSES)
+        for i = 1, math.min(#list, config.max_actors or 2000) do
+            if util.id_of(list[i]) ~= own then
+                local x, y = util.actor_pos(list[i])
+                if x ~= nil then out[#out + 1] = { x, y } end
+            end
+        end
+        return out
+    end
+
+    local function occupied(x, y, others)
+        for i = 1, #others do
+            if math.abs(others[i][1] - x) < OCCUPIED_CM and math.abs(others[i][2] - y) < OCCUPIED_CM
+                and (others[i][1] - x) ^ 2 + (others[i][2] - y) ^ 2 < OCCUPIED_CM * OCCUPIED_CM then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Returns { x, y, z, yaw, track, dist } or nil, why.
+    local function find_target(mode, car)
+        local cx, cy = util.actor_pos(car)
+        if cx == nil then return nil, "car has no location" end
+        local car_yaw = util.actor_yaw(car)
+        local tracks = util.find_first(TRACK_CLASSES)
+        local rails = {}
+        for i = 1, math.min(#tracks, config.max_tracks or 4000) do
+            local ok, r = pcall(rail_track, tracks[i])
+            if ok and r then rails[#rails + 1] = r end
+        end
+        if #rails == 0 then return nil, "no plain track found" end
+        local others = others_positions(car)
+        local cands = {}
+        if mode == "rerail_first" then
+            for i = 1, #rails do
+                rails[i].suffix, rails[i].name = name_suffix(rails[i].obj)
+                cands[#cands + 1] = { r = rails[i], u = 0.5, key = -rails[i].suffix }
+            end
+        else
+            for i = 1, #rails do
+                local r = rails[i]
+                local mx, my = (r.a.x + r.b.x) / 2, (r.a.y + r.b.y) / 2
+                local reach = math.sqrt((mx - cx) ^ 2 + (my - cy) ^ 2) - r.chord
+                local best_u, best_d = nil, nil
+                if reach < 2000000 then
+                    for s = 2, 18 do
+                        local u = s / 20
+                        local x, y = track_at(r, u)
+                        local d = (x - cx) ^ 2 + (y - cy) ^ 2
+                        if not best_d or d < best_d then best_u, best_d = u, d end
+                    end
+                end
+                if best_u then cands[#cands + 1] = { r = r, u = best_u, key = best_d } end
+            end
+        end
+        table.sort(cands, function(p, q) return p.key < q.key end)
+        local tried = 0
+        for i = 1, #cands do
+            local c = cands[i]
+            for _, du in ipairs({ 0, 0.15, -0.15, 0.3, -0.3 }) do
+                local u = c.u + du
+                if u >= 0.1 and u <= 0.9 then
+                    tried = tried + 1
+                    local x, y, z, dx, dy = track_at(c.r, u)
+                    if not occupied(x, y, others) then
+                        return {
+                            x = x, y = y, z = z,
+                            yaw = pick_yaw(dx, dy, car_yaw),
+                            track = c.r.name or obj_name(c.r.obj),
+                            dist = math.sqrt((x - cx) ^ 2 + (y - cy) ^ 2),
+                        }
+                    end
+                end
+            end
+            if tried > 400 then break end
+        end
+        return nil, "every candidate track point is occupied"
+    end
+
+    local function rot_table(yaw)
+        return { Pitch = 0.0, Yaw = yaw + 0.0, Roll = 0.0 }
+    end
+
+    -- Opens both couplers. State comes from config.rescue_uncouple_state (default false = open; flip it if
+    -- the first live test shows the opposite). Never calls the setter twice on one end.
+    local function uncouple(player, car)
+        local notes = {}
+        local state = config.rescue_uncouple_state == true
+        for _, e in ipairs({ { true, "CoupledCarFront", "front" }, { false, "CoupledCarRear", "rear" } }) do
+            if util.child(car, e[2]) then
+                local ok, err = pcall(function() player:ServerSetRaycastCoupler(car, e[1], state) end)
+                if not ok then
+                    return false, e[3] .. " coupler: " .. tostring(err)
+                end
+                if util.child(car, e[2]) then
+                    notes[#notes + 1] = e[3] .. " coupler set " .. tostring(state) .. ", link still reported"
+                else
+                    notes[#notes + 1] = e[3] .. " uncoupled"
+                end
+            end
+        end
+        if #notes == 0 then notes[1] = "already uncoupled" end
+        return true, table.concat(notes, ", ")
+    end
+
+    local function dist2d(car, t)
+        local x, y = util.actor_pos(car)
+        if x == nil then return nil end
+        return math.sqrt((x - t.x) ^ 2 + (y - t.y) ^ 2)
+    end
+
+    local function snapshot_for_spawn(car)
+        local s = {}
+        s.type = util.read_text(car, "FrameType")
+        s.name = util.read_text(car, "FrameName")
+        s.number = util.read_text(car, "FrameNumber")
+        s.smoke = math.floor(util.read_number(car, "SmokeStackType") or 0)
+        s.head = math.floor(util.read_number(car, "HeadLightType") or 0)
+        s.paint = math.floor(util.read_number(car, "PaintType") or 0)
+        local boiler = util.child(car, "MyBoiler")
+        s.fuel = boiler and util.read_number(boiler, "CurrentFuel") or 0
+        s.fire = boiler and util.read_number(boiler, "CurrentFireTemperature") or 0
+        s.wtemp = boiler and util.read_number(boiler, "CurrentWaterTemperature") or 0
+        s.water = boiler and util.read_number(boiler, "CurrentWaterAmount") or 0
+        s.pressure = boiler and util.read_number(boiler, "CurrentBoilerPressure") or 0
+        local tender = util.child(car, "MyTender")
+        s.tfuel = tender and util.read_number(tender, "CurrentFuelAmount") or 0
+        s.twater = tender and util.read_number(tender, "CurrentWaterAmount") or 0
+        local comp = util.child(car, "Mycompressor")
+        s.air = comp and util.read_number(comp, "CurrentAirPressure") or 0
+        local freight = util.child(car, "FreightChild")
+        local ft = freight and util.read_enum(freight, "CurrentTypeOfFreight") or 0
+        s.ftype = type(ft) == "number" and math.floor(ft) or 0
+        s.famount = math.floor(freight and util.read_number(freight, "CurrentFreight") or 0)
+        s.reg = 0.0
+        s.brake = 1.0
+        s.rev = read_control(car, "reverser") or 0
+        s.gen = read_control(car, "generator") or 0
+        s.compv = read_control(car, "handvalve") or 0
+        local sander = util.child(car, "Mysander")
+        s.sand = sander and util.read_number(sander, "SandAmount") or 0
+        return s
+    end
+
+    local function frame_ids()
+        local ids = {}
+        local list = util.find_first(FRAME_CLASSES)
+        for i = 1, #list do
+            local id = util.id_of(list[i])
+            if id then ids[id] = true end
+        end
+        return ids
+    end
+
+    -- true / false when the game state's FrameCarArray could be read, nil when it could not.
+    local function in_car_list(car)
+        local gs = first_of(GS_CLASSES)
+        if not gs then return nil, nil end
+        local arr = util.read(gs, "FrameCarArray")
+        if arr == nil then return nil, gs end
+        local ok, n = pcall(function() return arr:GetArrayNum() end)
+        if not ok or type(n) ~= "number" then return nil, gs end
+        local want = util.id_of(car)
+        for i = 1, n do
+            local ok2, item = pcall(function() return arr[i] end)
+            if ok2 and item ~= nil and util.id_of(item) == want then return true, gs end
+        end
+        return false, gs
+    end
+
+    local function finish(success, steps, msg)
+        if msg then steps[#steps + 1] = msg end
+        return { done = true, ok = success, msg = table.concat(steps, "; ") }
+    end
+
+    local function start_rerail(player, car, mode, target, steps)
+        local label = util.id_of(car)
+        local in_progress = false
+        local ok, err = pcall(function() player:ServerSetSimcarRerailInProgress(car, true) end)
+        if not ok then return finish(false, steps, "ServerSetSimcarRerailInProgress true: " .. tostring(err)) end
+        in_progress = true
+        local loc = location_table(target.x, target.y, target.z)
+        local rot = rot_table(target.yaw)
+        ok, err = pcall(function() player:ServerRerailFramecarToNewLocation(car, loc, rot) end)
+        if not ok then
+            pcall(function() player:ServerSetSimcarRerailInProgress(car, false) end)
+            return finish(false, steps, "ServerRerailFramecarToNewLocation: " .. tostring(err) .. " (rerail flag cleared)")
+        end
+        steps[#steps + 1] = string.format("rerail called to %s at %.0f,%.0f,%.0f yaw %.0f (%.0f m away)",
+            tostring(target.track), target.x, target.y, target.z, target.yaw, (target.dist or 0) / 100)
+        local waited = 0
+        local function settle()
+            waited = waited + RERAIL_WAIT_TICKS
+            local d = util.is_real(car) and dist2d(car, target) or nil
+            if (d == nil or d > RERAIL_OK_CM) and waited < RERAIL_MAX_TICKS then
+                return { wait = RERAIL_WAIT_TICKS, next = settle }
+            end
+            local ok2, err2 = pcall(function() player:ServerSetSimcarRerailInProgress(car, false) end)
+            in_progress = false
+            local flag = ok2 and "rerail flag cleared" or ("ServerSetSimcarRerailInProgress false: " .. tostring(err2))
+            if d == nil then return finish(false, steps, "car " .. tostring(label) .. " has no position after rerail; " .. flag) end
+            if d > RERAIL_OK_CM then
+                return finish(false, steps, string.format("car is still %.1f m from the target; %s", d / 100, flag))
+            end
+            return finish(ok2, steps, string.format("readback %.1f m from target; %s", d / 100, flag))
+        end
+        return { wait = RERAIL_WAIT_TICKS, next = settle, cleanup = function()
+            if in_progress then pcall(function() player:ServerSetSimcarRerailInProgress(car, false) end) end
+        end }
+    end
+
+    local function start_respawn(gm, player, car, target, steps)
+        local s = snapshot_for_spawn(car)
+        if s.type == "" then return finish(false, steps, "car has no FrameType; nothing deleted") end
+        local has_spawn = pcall(function() local f = gm.SpawnFrameCar; if f == nil then error("missing") end end)
+        local has_destroy = pcall(function() local f = player.ServerUnregisterAndDestroyCar; if f == nil then error("missing") end end)
+        if not has_spawn then return finish(false, steps, "SpawnFrameCar not found on the game mode; nothing deleted") end
+        if not has_destroy then return finish(false, steps, "ServerUnregisterAndDestroyCar not found; nothing deleted") end
+        local old_id = util.id_of(car)
+        local before = frame_ids()
+        ipc.ack(export.boot_id(), 0, "rescue_car_snapshot", true, string.format(
+            "%s type=%s name=%s number=%s paint=%d smoke=%d head=%d freight=%d x%d fuel=%.1f water=%.1f tender=%.1f/%.1f sand=%.1f",
+            tostring(old_id), s.type, s.name, s.number, s.paint, s.smoke, s.head, s.ftype, s.famount,
+            s.fuel or 0, s.water or 0, s.tfuel or 0, s.twater or 0, s.sand or 0))
+        local ok, err = pcall(function() player:ServerUnregisterAndDestroyCar(car) end)
+        if not ok then return finish(false, steps, "ServerUnregisterAndDestroyCar: " .. tostring(err) .. "; car kept") end
+        steps[#steps + 1] = "ServerUnregisterAndDestroyCar called on " .. tostring(old_id)
+        local waited = 0
+        local spawned_at = nil
+        local function find_new()
+            local list = util.find_first(FRAME_CLASSES)
+            local best, best_d = nil, nil
+            for i = 1, #list do
+                local id = util.id_of(list[i])
+                if id and not before[id] and util.read_text(list[i], "FrameType") == s.type then
+                    local d = dist2d(list[i], target)
+                    if d and d < 2000 and (not best_d or d < best_d) then best, best_d = list[i], d end
+                end
+            end
+            return best, best_d
+        end
+        local function after_spawn()
+            waited = waited + 1
+            local newcar, d = find_new()
+            if not newcar then
+                if waited < RESPAWN_MAX_TICKS then return { wait = 2, next = after_spawn } end
+                return finish(false, steps, "SpawnFrameCar returned but no new " .. s.type .. " appeared near the target. The old car is gone: load your backup save if it is missing")
+            end
+            local nid = util.id_of(newcar)
+            steps[#steps + 1] = string.format("new car %s at %.1f m from target", tostring(nid), (d or 0) / 100)
+            local listed, gs = in_car_list(newcar)
+            if listed == false then
+                local okl = pcall(function() gm:AddFrameCarToList(newcar) end)
+                local again = in_car_list(newcar)
+                if again ~= true and gs then pcall(function() gs:AddFrameCarToList(newcar) end); again = in_car_list(newcar) end
+                steps[#steps + 1] = "AddFrameCarToList " .. ((again == true) and "done" or ("not confirmed" .. (okl and "" or " (call failed)")))
+            elseif listed == true then
+                steps[#steps + 1] = "already in FrameCarArray"
+            else
+                steps[#steps + 1] = "car list not readable, AddFrameCarToList skipped (avoids a duplicate)"
+            end
+            -- names and paint again through the setters, in case the spawn ignored them
+            if s.name ~= "" and util.read_text(newcar, "FrameName") ~= s.name then pcall(function() newcar:SetName(make_text(s.name)) end) end
+            if s.number ~= "" and util.read_text(newcar, "FrameNumber") ~= s.number then pcall(function() newcar:SetNumber(make_text(s.number)) end) end
+            if (util.read_number(newcar, "PaintType") or s.paint) ~= s.paint then pcall(function() newcar:SetPaintType(s.paint) end) end
+            local nm, nn = util.read_text(newcar, "FrameName"), util.read_text(newcar, "FrameNumber")
+            steps[#steps + 1] = string.format("name '%s' number '%s' paint %s", nm, nn, tostring(util.read_number(newcar, "PaintType")))
+            return finish(true, steps, "respawned as " .. tostring(nid) .. " (new id; brake on)")
+        end
+        local function do_spawn()
+            local loc = location_table(target.x, target.y, target.z)
+            local rot = rot_table(target.yaw)
+            local okc, ret = pcall(function()
+                return gm:SpawnFrameCar(s.type, loc, rot, make_text(s.number), make_text(s.name), s.smoke, s.head, s.paint,
+                    s.fuel, s.fire, s.wtemp, s.water, s.pressure, false, false, true, true,
+                    s.tfuel, s.twater, s.air, 0, 0, 0, 0, 0, s.ftype, s.famount,
+                    s.reg, s.brake, s.rev, s.gen, s.compv, s.sand)
+            end)
+            if not okc then
+                return finish(false, steps, "SpawnFrameCar failed: " .. tostring(ret) .. ". The old car is deleted: load your backup save")
+            end
+            spawned_at = waited
+            steps[#steps + 1] = string.format("SpawnFrameCar %s at %.0f,%.0f,%.0f yaw %.0f", s.type, target.x, target.y, target.z, target.yaw)
+            if util.is_real(ret) and util.read_text(ret, "FrameType") == s.type then
+                local rid = util.id_of(ret)
+                if rid then before[rid] = nil end
+            end
+            return { wait = 2, next = after_spawn }
+        end
+        local function wait_gone()
+            waited = waited + 1
+            if util.is_real(car) then
+                local still = false
+                local list = util.find_first(FRAME_CLASSES)
+                for i = 1, #list do if util.id_of(list[i]) == old_id then still = true break end end
+                if still then
+                    if waited < 10 then return { wait = 2, next = wait_gone } end
+                    return finish(false, steps, "old car still exists after destroy; nothing spawned")
+                end
+            end
+            steps[#steps + 1] = "old car gone"
+            return do_spawn()
+        end
+        return { wait = 2, next = wait_gone }
+    end
+
+    local function do_rescue(args, gm, id)
+        if config.allow_rescue_car ~= true then
+            return false, "rescue is off: set allow_rescue_car = true in RRWorld\\Scripts\\config.lua and restart the game"
+        end
+        if job then return false, "another rescue is still running" end
+        local mode = tostring(args.mode or "rerail_nearest")
+        if not RESCUE_MODES[mode] then return false, "bad rescue mode" end
+        local car = find_id(FRAME_CLASSES, args.id)
+        if not car then return false, "frame not found" end
+        local player = first_of(PLAYER_CLASSES)
+        if not player then return false, "no conductor" end
+        local steps = { "mode " .. mode }
+        if args.save_first == true then
+            local oks, msgs = do_save(gm, { slot = config.save_slot or "RRLink1" })
+            if not oks then return false, "save failed (" .. tostring(msgs) .. "); nothing changed" end
+            steps[#steps + 1] = tostring(msgs)
+        end
+        local target, why = find_target(mode, car)
+        if not target then return false, "mode " .. mode .. ": " .. tostring(why) .. "; nothing changed" end
+        local oku, umsg = uncouple(player, car)
+        if not oku then return false, "uncouple failed: " .. tostring(umsg) .. "; nothing moved" end
+        steps[#steps + 1] = umsg
+        local r
+        if mode == "respawn" then
+            r = start_respawn(gm, player, car, target, steps)
+        else
+            r = start_rerail(player, car, mode, target, steps)
+        end
+        if r.done then return r.ok, r.msg end
+        job = { id = id, wait = r.wait, next = r.next, cleanup = r.cleanup, ticks = 0 }
+        util.log("rescue_car id=" .. tostring(id) .. " started: " .. table.concat(steps, "; "))
+        return true, DEFER
+    end
+
+    local function run_job()
+        if not job then return false end
+        job.ticks = job.ticks + 1
+        job.wait = job.wait - 1
+        if job.wait > 0 and job.ticks < 200 then return false end
+        local ok, r = pcall(job.next)
+        if not ok then r = { done = true, ok = false, msg = "rescue step error: " .. tostring(r) } end
+        if job.ticks >= 200 and not r.done then r = { done = true, ok = false, msg = "rescue timed out" } end
+        if r.done then
+            if not r.ok and job.cleanup then pcall(job.cleanup) end
+            local id = job.id
+            job = nil
+            ipc.ack(export.boot_id(), id, "rescue_car", r.ok and true or false, r.msg)
+            util.log(string.format("cmd rescue_car id=%s ok=%s %s", tostring(id), tostring(r.ok and true or false), tostring(r.msg or "")))
+            return true
+        end
+        job.wait = r.wait or 1
+        job.next = r.next
+        if r.cleanup then job.cleanup = r.cleanup end
+        return false
+    end
+
+    local function run(cmd, args, gm, id)
         if BLOCKED[cmd] then return false, "not available" end
         if cmd == "ping" then
             if gm and not is_host(gm) then return false, "not host" end
@@ -442,6 +914,7 @@ return function(config, util, ipc, export)
         if cmd == "teleport" then return do_teleport(args) end
         if cmd == "rename_frame" then return do_rename(args) end
         if cmd == "set_car_brake" then return do_car_brake(args) end
+        if cmd == "rescue_car" then return do_rescue(args, gm, id) end
         return false, "unknown command"
     end
 
@@ -539,14 +1012,17 @@ return function(config, util, ipc, export)
             local id = tonumber(obj.id) or 0
             local args = type(obj.args) == "table" and obj.args or {}
             local gm = game_mode()
-            local ok_run, success, msg = pcall(run, cmd, args, gm)
+            local ok_run, success, msg = pcall(run, cmd, args, gm, id)
             if not ok_run then
                 msg = success
                 success = false
             end
-            ipc.ack(export.boot_id(), id, cmd, success and true or false, msg)
-            util.log(string.format("cmd %s id=%s ok=%s %s", cmd, tostring(id), tostring(success and true or false), tostring(msg or "")))
+            if msg ~= DEFER then
+                ipc.ack(export.boot_id(), id, cmd, success and true or false, msg)
+                util.log(string.format("cmd %s id=%s ok=%s %s", cmd, tostring(id), tostring(success and true or false), tostring(msg or "")))
+            end
         end)
+        if run_job() then ran = true end
         if maybe_auto_brake() then ran = true end
         return ran
     end

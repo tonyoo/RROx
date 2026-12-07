@@ -519,6 +519,7 @@ return function(config, util, ipc)
             { "valves", true },
             { "cargo", true },
             { "teleport_car", config.allow_teleport_car and true or false },
+            { "rescue_car", config.allow_rescue_car == true },
         })
     end
 
