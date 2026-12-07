@@ -426,12 +426,37 @@
     }
     // Cargo of an industry or facility storage: the export's storagetype, else its holdable freight types,
     // else the freight type of a crane on it. "" when none of those is known.
-    function storageCargo(store) {
+    // Last resort for older RRWorld builds that send neither storagetype nor holds: cargo that only one
+    // thing can be, by industry class and storage role.
+    var INDUSTRY_CARGO = [
+        [/watertower|waterwell/i, { product: "Water" }],
+        [/sandhouse/i, { product: "Sand" }],
+        [/coaltower/i, { educt: "Coal", product: "Coal" }],
+        [/woodrick|firewood/i, { product: "FireWood" }],
+        [/coalmine/i, { product: "Coal" }],
+        [/ironoremine/i, { product: "IronOre" }],
+        [/oilfield/i, { product: "CrudeOil" }],
+        [/sawmill/i, { educt: "Log" }]
+    ];
+    function industryCargo(store, owner) {
+        var cls = String((owner && (owner.type || owner["class"])) || "");
+        for (var i = 0; i < INDUSTRY_CARGO.length; i++) {
+            if (INDUSTRY_CARGO[i][0].test(cls)) return INDUSTRY_CARGO[i][1][store.role || "product"] || "";
+        }
+        return "";
+    }
+    function storageCargo(store, owner) {
         if (!store) return "";
+        var holds = (store.holds || []).filter(function (h) { return h && h !== "None"; });
+        if (holds.length > 1) return holds.join("/");
         if (store.type && store.type !== "None") return String(store.type);
-        if (store.holds && store.holds.length) return store.holds.filter(function (h) { return h && h !== "None"; }).join("/");
+        if (holds.length) return holds[0];
         var cr = (store.cranes || []).filter(function (c) { return c && c.freight_type && c.freight_type !== "None"; })[0];
-        return cr ? String(cr.freight_type) : "";
+        if (cr) return String(cr.freight_type);
+        return industryCargo(store, owner);
+    }
+    function cargoText(name) {
+        return String(name || "").split("/").filter(Boolean).map(freightLabel).join(" / ");
     }
     // Old RROx default colours per car type (plugins/map/src/shared/settings.ts), keyed by lower-case type.
     var CAR_COLORS = {
@@ -1513,12 +1538,14 @@
 
     function openHit(hit) {
         if (!hit) return;
+        // facilities carry their own kind (water, sand, coal, firewood); keep it before tagging the hit kind
+        if (hit.kind === "facility" && hit.item.kind && hit.item.kind !== "facility") hit.item.facility_kind = hit.item.kind;
         hit.item.kind = hit.kind;
         if (hit.kind === "switch") openSwitch(hit.item);
         else if (hit.kind === "engine") openEngine(hit.item);
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
-        else if (hit.kind === "facility") openInfo(labelOf(hit.item.kind || hit.item["class"]) || "Facility", hit.item);
+        else if (hit.kind === "facility") openFacility(hit.item);
         else openPlayer(hit.item);
     }
 
@@ -2214,6 +2241,7 @@
         slider(panelBody, "Whistle", 0, 1, 0.05, item.whistle, function (v) {
             sendCommand("engine_control", { id: item.id, control: "whistle", value: v });
         });
+        addValveSliders(item, enabled);
         if (!enabled) {
             panelBody.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
             var note = document.createElement("p");
@@ -2224,6 +2252,43 @@
         renderConsist();
         renderLists();
         dirty = true;
+    }
+
+    // Generator and compressor hand valves (0 closed .. 1 open). Host only; RRWorld calls
+    // SetHandvalveGenerator / SetHandvalveCompressor and reads the valve back.
+    function addValveSliders(item, enabled) {
+        var newBuild = features().valves === true;
+        var box = document.createElement("div");
+        box.className = "valves";
+        panelBody.appendChild(box);
+        var result = document.createElement("p");
+        result.className = "note small";
+        result.hidden = true;
+        function one(name, control, value) {
+            slider(box, name, 0, 1, 0.05, value, function (v) {
+                result.hidden = false;
+                result.textContent = name + ": sending " + v + "...";
+                sendCommand("engine_control", { id: item.id, control: control, value: v }, {
+                    onAck: function (ev) {
+                        result.textContent = name + ": " + (ev ? (ev.ok ? "done" : "failed") + (ev.msg ? " (" + ev.msg + ")" : "") : "no answer from the game");
+                    }
+                });
+            });
+        }
+        var any = false;
+        if (item.generator_valve != null) { one("Generator", "generator", item.generator_valve); any = true; }
+        if (item.handvalve != null) { one("Compressor", "handvalve", item.handvalve); any = true; }
+        var why = "";
+        if (!newBuild) why = "Generator and compressor valves need the new RRWorld build. Restart the game to load it.";
+        else if (!any) why = "This loco has no generator or compressor valve.";
+        if (why) {
+            var note = document.createElement("p");
+            note.className = "note small";
+            note.textContent = why;
+            box.appendChild(note);
+        }
+        if (!newBuild || !enabled) box.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
+        box.appendChild(result);
     }
 
     function openCar(item) {
@@ -2343,13 +2408,63 @@
         dirty = true;
     }
 
-    function openIndustry(item) {
-        openInfo(labelOf(item.name) || "Industry", item, function () {
-            (item.storages || []).forEach(function (store) {
-                addRow(panelBody, labelOf(store.role || store.type || "storage"), store.amount);
-            });
-            if (item.cranes && item.cranes.length) addRow(panelBody, "Cranes", item.cranes.length);
+    // One storage line: "Input 1   [icon] Logs 5 / 20". Read-only.
+    function addStoreRow(parent, label, store, owner) {
+        var cargo = storageCargo(store, owner);
+        var row = document.createElement("div");
+        row.className = "row cargo";
+        var a = document.createElement("span");
+        a.textContent = label;
+        var b = document.createElement("span");
+        var first = cargo.split("/")[0];
+        if (first) b.appendChild(cargoIconEl(first));
+        var txt = (cargo ? cargoText(cargo) : "Cargo not reported") + " " + fmtAmt(store.amount);
+        if (store.unlimited) txt += " / unlimited";
+        else if (store.max != null && isFinite(Number(store.max)) && Number(store.max) > 0) txt += " / " + fmtAmt(store.max);
+        b.appendChild(document.createTextNode(txt));
+        row.appendChild(a);
+        row.appendChild(b);
+        parent.appendChild(row);
+        return row;
+    }
+
+    function addStoreRows(item, stores) {
+        var counts = { educt: 0, product: 0 };
+        var totals = { educt: 0, product: 0 };
+        stores.forEach(function (s) { if (s.role === "educt" || s.role === "product") totals[s.role]++; });
+        stores.forEach(function (store) {
+            var role = store.role === "educt" ? "educt" : (store.role === "product" ? "product" : null);
+            var label = "Stored";
+            if (role) {
+                counts[role]++;
+                label = (role === "educt" ? "Input" : "Output") + (totals[role] > 1 ? " " + counts[role] : "");
+            }
+            addStoreRow(panelBody, label, store, item);
         });
+    }
+
+    function openIndustry(item) {
+        var fuel = FUEL_KEYS[markerKey(item)];
+        openInfo(labelOf(item.name) || "Industry", item, function () {
+            if (!(item.storages || []).length) addRow(panelBody, "Storage", "none");
+            addStoreRows(item, item.storages || []);
+            if (item.cranes && item.cranes.length) addRow(panelBody, "Cranes", item.cranes.length);
+        }, fuel);
+    }
+
+    // Water towers, sand houses and other stops that the export lists as facilities. Amounts come from the
+    // facility's own stores, else from the industry with the same id.
+    function openFacility(item) {
+        var w = shownWorld();
+        var twin = ((w && w.industries) || []).filter(function (i) { return i.id === item.id; })[0];
+        var fk = labelOf(item.facility_kind || (item.kind !== "facility" ? item.kind : ""));
+        var title = labelOf(item.name) || (fk ? fk.charAt(0).toUpperCase() + fk.slice(1) + " stop" : "Facility");
+        openInfo(title, item, function () {
+            var stores = (item.stores || []).map(function (s) { return Object.assign({ role: "product" }, s); });
+            if (!stores.length && twin) stores = (twin.storages || []).filter(function (s) { return s.role === "product"; });
+            if (stores.length) addStoreRows(twin || item, stores.map(function (s) { return Object.assign({}, s, { role: null }); }));
+            else addRow(panelBody, "Stored", "not reported (needs the new RRWorld build)");
+        }, true);
     }
 
     // ---- Lists, Locate, Follow, coupling bar (XZX-22 items 1-3) -------------------------------
@@ -2531,7 +2646,8 @@
     function storageSummary(item) {
         return (item.storages || []).map(function (s) {
             var name = storageCargo(s, item);
-            return (name || "?") + " " + fmtAmt(s.amount);
+            var max = s.max != null && Number(s.max) > 0 ? "/" + fmtAmt(s.max) : "";
+            return (name ? cargoText(name) : "?") + " " + fmtAmt(s.amount) + max;
         }).join(" \u00b7 ");
     }
     function listRows(key) {
@@ -2547,7 +2663,7 @@
                 rows.push({ kind: "industry", item: it, title: labelOf(it.name) || labelOf(it.type) || "Industry", detail: storageSummary(it) });
             });
             dedupedFacilities(w).forEach(function (it) {
-                rows.push({ kind: "facility", item: it, title: labelOf(it.name) || labelOf(it.kind) || "Facility", detail: labelOf(it.kind) });
+                rows.push({ kind: "facility", item: it, title: labelOf(it.name) || labelOf(it.kind) || "Facility", detail: (it.stores && it.stores.length) ? storageSummary({ storages: it.stores }) : labelOf(it.kind) });
             });
         } else {
             (w.frames || []).forEach(function (f) {

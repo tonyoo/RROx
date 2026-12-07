@@ -88,15 +88,24 @@ return function(config, util, ipc, export)
             local part = util.child(car, "Myhandvalvecompressor")
             return part and util.read_number(part, "OpenPercentage") or nil
         end
+        if control == "generator" then
+            local part = util.child(car, "Myhandvalvegenerator")
+            return part and util.read_number(part, "OpenPercentage") or nil
+        end
         return nil
     end
+
+    -- Hand valves the loco must actually have before a setter is called.
+    local VALVE_PARTS = { handvalve = "Myhandvalvecompressor", generator = "Myhandvalvegenerator" }
+    local VALVE_LABELS = { handvalve = "compressor", generator = "generator" }
 
     local CONTROL_METHODS = {
         regulator = { "ControlsSetRegulatorValue", "SetRegulatorValue" },
         brake = { "ControlsSetBrakeValue", "SetBrakeValue" },
         reverser = { "ControlsSetReverserValue", "SetReverserValue" },
         whistle = { "ControlsSetWhistleValue", "SetWhistleValue" },
-        handvalve = { "ControlsSetCompressorValue", "SetHandvalveCompressor" },
+        handvalve = { "SetHandvalveCompressor", "ControlsSetCompressorValue" },
+        generator = { "SetHandvalveGenerator", "ControlsSetGeneratorValue" },
     }
 
     local function do_save(gm, args)
@@ -170,6 +179,12 @@ return function(config, util, ipc, export)
         if value == nil then return false, "bad value" end
         local car = find_id(FRAME_CLASSES, args.id)
         if not car then return false, "frame not found" end
+        local part_name = VALVE_PARTS[args.control]
+        if part_name then
+            if not util.child(car, part_name) then return false, "this loco has no " .. VALVE_LABELS[args.control] .. " valve" end
+            if value < 0 then value = 0 end
+            if value > 1 then value = 1 end
+        end
         local used = nil
         local last_err = nil
         local function attempt(label, fn)

@@ -60,6 +60,18 @@ local STORAGE_SLOTS = {
 
 local CRANE_SLOTS = { "Mycrane1", "Mycrane2", "Mycrane3" }
 
+-- AFreight keeps one capacity per cargo (MaxFreight<Name>); maxfreight is the generic fallback.
+local FREIGHT_MAX_FIELDS = {
+    Log = "MaxFreightLogs", SteelPipe = "MaxFreightSteelPipes", CrudeOil = "MaxFreightCrudeOil",
+    IronOre = "MaxFreightIronOre", Coal = "MaxFreightCoal", CrateTools = "MaxFreightCrateTool",
+    Rail = "MaxFreightRail", RawIron = "MaxFreightRawIron", Lumber = "MaxFreightLumber",
+    CordWood = "MaxFreightCordwood", OilBarrel = "MaxFreightOilBarrel", SeedPallet = "MaxFreightSeedPallets",
+    StrawBale = "MaxFreightStrawBale", Grain = "MaxFreightGrain", Water = "MaxFreightWater",
+    Cattle = "MaxFreightCattle", Meat = "MaxFreightMeat", GoldOre = "MaxFreightGoldOre",
+    RefinedGold = "MaxFreightRefinedGold", GoldIngot = "MaxFreightGoldIngots",
+}
+local HOLDS_CAP = 16
+
 return function(config, util, ipc)
     local state = {
         boot_id = "",
@@ -127,6 +139,41 @@ return function(config, util, ipc)
         return nil
     end
 
+    -- An enum element read out of a TArray: a number, or a wrapper with get(). Never throws.
+    local function enum_value(v)
+        if type(v) == "number" or type(v) == "string" then return v end
+        if v == nil then return nil end
+        local ok, n = pcall(function() return v:get() end)
+        if ok and type(n) == "number" then return n end
+        return nil
+    end
+
+    -- Names from a TArray<EFreightType> property (AStorage.HoldableFreightTypes). Read-only, every access pcall'd.
+    local function freight_list(obj, prop)
+        local out = util.arr({})
+        local list = util.read(obj, prop)
+        if list == nil then return out end
+        local ok, n = pcall(function() return list:GetArrayNum() end)
+        if not ok or type(n) ~= "number" then return out end
+        if n > HOLDS_CAP then n = HOLDS_CAP end
+        for i = 1, n do
+            local ok2, v = pcall(function() return list[i] end)
+            local name = ok2 and freight_name(enum_value(v)) or nil
+            if name and name ~= "None" then out[#out + 1] = name end
+        end
+        return out
+    end
+
+    local function freight_max(freight, ftype)
+        if not freight then return nil end
+        local field = ftype and FREIGHT_MAX_FIELDS[ftype] or nil
+        local v = field and util.read_number(freight, field) or nil
+        if v and v > 0 then return v end
+        v = util.read_number(freight, "maxfreight")
+        if v and v > 0 then return v end
+        return nil
+    end
+
     local function spline_type_name(v)
         if type(v) == "number" then return SPLINE_TYPES[v] or tostring(v) end
         if type(v) == "string" and v ~= "" then return v end
@@ -188,6 +235,7 @@ return function(config, util, ipc)
         local brake = util.child(obj, "MyBrake")
         local whistle = util.child(obj, "Mywhistle")
         local valve = util.child(obj, "Myhandvalvecompressor")
+        local gen_valve = util.child(obj, "Myhandvalvegenerator")
         local boiler = util.child(obj, "MyBoiler")
         local comp = util.child(obj, "Mycompressor")
         local tender = util.child(obj, "MyTender")
@@ -200,6 +248,7 @@ return function(config, util, ipc)
         end
         if reverser == nil then reverser = util.read_number(obj, "ReverserInput") end
         local brake_v = brake and util.read_number(brake, "BrakeValue") or util.read_number(obj, "BrakeInput")
+        local ftype = freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil
         return util.omap({
             { "id", id },
             { "name", util.read_text(obj, "FrameName") },
@@ -216,6 +265,7 @@ return function(config, util, ipc)
             { "brake", brake_v },
             { "whistle", whistle and util.read_number(whistle, "WhistleOpenFactor") or nil },
             { "handvalve", valve and util.read_number(valve, "OpenPercentage") or nil },
+            { "generator_valve", gen_valve and util.read_number(gen_valve, "OpenPercentage") or nil },
             { "boiler", boiler and util.omap({
                 { "pressure", util.read_number(boiler, "CurrentBoilerPressure") },
                 { "water", util.read_number(boiler, "CurrentWaterAmount") },
@@ -228,8 +278,9 @@ return function(config, util, ipc)
             { "compressor", comp and util.omap({
                 { "pressure", util.read_number(comp, "CurrentAirPressure") },
             }) or nil },
-            { "freight_type", freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil },
+            { "freight_type", ftype },
             { "freight_amount", freight and util.read_number(freight, "CurrentFreight") or nil },
+            { "freight_max", freight_max(freight, ftype) },
             { "is_tender", util.read_bool(obj, "bIsTender") },
             { "fuel_type", util.read_enum(obj, "FrameFuelType") },
             { "sand", sander and util.omap({
@@ -293,11 +344,17 @@ return function(config, util, ipc)
                 if row then cranes[#cranes + 1] = row end
             end
         end
+        -- storagetype is an FString the game leaves empty; HoldableFreightTypes says what the storage takes.
+        local holds = freight_list(obj, "HoldableFreightTypes")
+        local stype = util.read_text(obj, "storagetype")
+        if stype == "" and #holds > 0 then stype = holds[1] end
         return util.omap({
             { "role", role },
             { "id", id },
-            { "type", util.read_text(obj, "storagetype") },
+            { "type", stype },
+            { "holds", holds },
             { "amount", util.read_number(obj, "CurrentItemsNum") },
+            { "max", util.read_number(obj, "MaxItemsNum") },
             { "unlimited", util.read_bool(obj, "bUnlimitedStorage") },
             { "cranes", cranes },
         })
@@ -342,14 +399,46 @@ return function(config, util, ipc)
         local cls = util.class_name(obj):lower()
         if cls:find("sand", 1, true) then return "sand" end
         if cls:find("water", 1, true) then return "water" end
+        if cls:find("coalmine", 1, true) then return nil end
         if cls:find("coal", 1, true) then return "coal" end
+        if cls:find("woodrick", 1, true) or cls:find("firewood", 1, true) then return "firewood" end
         return nil
+    end
+
+    -- What a facility holds, read-only: its own AStorage (water towers, sand houses) or its product storages.
+    local function store_row(st)
+        local holds = freight_list(st, "HoldableFreightTypes")
+        local stype = util.read_text(st, "storagetype")
+        if stype == "" and #holds > 0 then stype = holds[1] end
+        return util.omap({
+            { "type", stype },
+            { "amount", util.read_number(st, "CurrentItemsNum") },
+            { "max", util.read_number(st, "MaxItemsNum") },
+        })
+    end
+
+    local function facility_stores(obj)
+        local out = util.arr({})
+        local own = util.child(obj, "Storage")
+        if own then
+            out[#out + 1] = store_row(own)
+            return out
+        end
+        for _, slot in ipairs(STORAGE_SLOTS) do
+            if slot[1] == "product" then
+                local st = util.child(obj, slot[2])
+                if st then out[#out + 1] = store_row(st) end
+            end
+        end
+        return out
     end
 
     local function export_facility(obj, kind)
         local id = util.id_of(obj)
         if not id then return nil end
         local x, y, z, yaw = pos_fields(obj)
+        local ok, stores = pcall(function() return facility_stores(obj) end)
+        if not ok then stores = util.arr({}) end
         return util.omap({
             { "id", id },
             { "kind", kind },
@@ -357,6 +446,7 @@ return function(config, util, ipc)
             { "name", util.read_text(obj, "IndustryName") },
             { "x", x }, { "y", y }, { "z", z },
             { "yaw", yaw },
+            { "stores", stores },
         })
     end
 
@@ -425,6 +515,8 @@ return function(config, util, ipc)
             { "save", true },
             { "rename", true },
             { "car_brake", true },
+            { "valves", true },
+            { "cargo", true },
             { "teleport_car", config.allow_teleport_car and true or false },
         })
     end
