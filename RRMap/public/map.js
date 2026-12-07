@@ -661,6 +661,17 @@
     };
     var switchGeomCache = { src: null, map: null };
 
+    // Diamond crossings are exported as switches (class names like BP_SplineTrack_914_switch_cross90_C)
+    // but they are not operable switches. Hide them from every switch UI; their spline still draws as track.
+    function isCrossing(item) {
+        if (!item) return false;
+        return /cross/i.test(String(item["class"] || "") + " " + String(item.type || ""));
+    }
+
+    function worldSwitches(world) {
+        return ((world && world.switches) || []).filter(function (s) { return !isCrossing(s); });
+    }
+
     function switchKind(cls) {
         var c = String(cls || "").toLowerCase();
         if (/3way|threeway/.test(c)) return "threeway";
@@ -674,6 +685,7 @@
         var map = new Map();
         tracks.tracks.forEach(function (t) {
             if (!t || !t.switch || !t.id || !t.start || !t.end) return;
+            if (isCrossing(t)) return;
             var dx = t.end.x - t.start.x;
             var dy = t.end.y - t.start.y;
             var len = Math.hypot(dx, dy);
@@ -814,7 +826,7 @@
 
     function switchToeGroups() {
         var world = shownWorld();
-        var list = (world && world.switches) || [];
+        var list = worldSwitches(world);
         var groups = [];
         var seen = {};
         for (var i = 0; i < list.length; i++) {
@@ -1055,7 +1067,7 @@
         if (!world) return [];
         var hits = [];
         var switchTol = switchHitTol();
-        (world.switches || []).forEach(function (item) {
+        worldSwitches(world).forEach(function (item) {
             var d = switchHitDist(item, sx, sy);
             if (d <= switchTol) hits.push({ kind: "switch", item: item, d: d });
         });
@@ -1092,7 +1104,7 @@
             if (!drawIcon("turntable", "turntable", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#9a8f6a", 5);
         });
         if (showSwitchLegs) {
-            (world.switches || []).forEach(function (item) {
+            worldSwitches(world).forEach(function (item) {
                 if (item.x == null || item.y == null) return;
                 try { drawSwitchLegs(item); } catch (e) {}
             });
@@ -1137,7 +1149,7 @@
                 ctx.fill();
             }
         });
-        (world.switches || []).forEach(function (item) {
+        worldSwitches(world).forEach(function (item) {
             if (item.x == null || item.y == null) return;
             var p = switchIconPos(item);
             if (!onScreen(p, 20)) return;
@@ -1931,7 +1943,7 @@
         }
         if (panel.contains(document.activeElement)) return;
         var lists = {
-            switch: world.switches,
+            switch: worldSwitches(world),
             engine: world.frames,
             car: world.frames,
             industry: world.industries,
