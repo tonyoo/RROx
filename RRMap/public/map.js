@@ -399,6 +399,71 @@
         return String(value == null ? "" : value).replace(/<br\s*\/?>/gi, " ").replace(/[\r\n]+/g, " ").replace(/ +/g, " ").trim();
     }
 
+    // ---- Cargo and car-type helpers ------------------------------------------------------------
+    // Freight names are the game's EFreightType names (export.lua FREIGHT_NAMES). Icons are the old RROx
+    // product images (public/icons/products); types without one get a letter badge.
+    var FREIGHT_INFO = {
+        Lumber: ["Lumber", "lumber_p"], Log: ["Logs", "logs_p"], FireWood: ["Firewood", "firewood_p"], CordWood: ["Cordwood", "cordwood_p"],
+        Coal: ["Coal", "coal_p"], CrudeOil: ["Crude oil", "oil_p"], OilBarrel: ["Oil barrels", "barrels_p"], IronOre: ["Iron ore", "ironore_p"],
+        RawIron: ["Raw iron", "iron_p"], Rail: ["Rails", "rails_p"], Beam: ["Beams", "beams_p"], Water: ["Water", "water_p"], Sand: ["Sand", "sand_p"],
+        SteelPipe: ["Steel pipes", "pipes_p"], CrateTools: ["Tools", "tools_p"], SeedPallet: ["Seed pallets", "seedpallet_p"],
+        StrawBale: ["Straw bales", "strawbale_p"], Grain: ["Grain", "grain_p"], Cattle: ["Cattle", null], Meat: ["Meat", null],
+        DrinkingWater: ["Drinking water", "water_p"], GoldOre: ["Gold ore", null], RefinedGold: ["Refined gold", null], GoldIngot: ["Gold ingots", null]
+    };
+    function freightLabel(name) {
+        var info = FREIGHT_INFO[name];
+        return info ? info[0] : labelOf(name);
+    }
+    // Cargo of an industry or facility storage: the export's storagetype, else its holdable freight types,
+    // else the freight type of a crane on it. "" when none of those is known.
+    function storageCargo(store) {
+        if (!store) return "";
+        if (store.type && store.type !== "None") return String(store.type);
+        if (store.holds && store.holds.length) return store.holds.filter(function (h) { return h && h !== "None"; }).join("/");
+        var cr = (store.cranes || []).filter(function (c) { return c && c.freight_type && c.freight_type !== "None"; })[0];
+        return cr ? String(cr.freight_type) : "";
+    }
+    // Old RROx default colours per car type (plugins/map/src/shared/settings.ts), keyed by lower-case type.
+    var CAR_COLORS = {
+        flatcar_logs: "#cd5c5c", flatcar_cordwood: "#ffa500", flatcar_stakes: "#adff2f", flatcar_hopper: "#bc8f8f", hopperbb: "#9d7777",
+        flatcar_tanker: "#d3d3d3", tankcarnco: "#c5c5c5", boxcar: "#808080", stockcar: "#6b6b6b", skeletoncar: "#cd775c",
+        plantationcar_flatcar: "#6b6b6b", plantationcar_flatcar_logs: "#cd5c5c", plantationcar_flatcar_stakes: "#adff2f",
+        plantationcar_flatcar_stakes_bulkhead: "#ffa500", plantationcar_hopper_small: "#9d7777", plantationcar_hopper_medium: "#9d7777",
+        plantationcar_hopper_large: "#9d7777", plantationcar_tanker: "#d3d3d3", plantationcar_boxcar: "#6b6b6b",
+        ventilatedboxcarcc: "#cd5c5c", watercar: "#5b92cd", oahuwatercar: "#5a8bbf", caboose: "#ff5e5e", waycar: "#ff5e5e",
+        plow: "#f0a330", coach_dsprr_1: "#add8e6", coach_dsprr_2: "#add8e6"
+    };
+    var TENDER_COLOR = "#4a4a4a";   // RROx drew tenders black; a dark grey still shows on the dark map
+    var CAR_DEFAULT = "#8aa0a8";
+    function carBaseColor(f) {
+        var key = String(f.type || "").toLowerCase();
+        if (CAR_COLORS[key]) return CAR_COLORS[key];
+        var cls = String(f["class"] || "").toLowerCase().replace(/_c$/, "");
+        if (CAR_COLORS[cls]) return CAR_COLORS[cls];
+        if (f.is_tender || /tender/.test(key + " " + cls)) return TENDER_COLOR;
+        for (var k in CAR_COLORS) if (key && key.indexOf(k) >= 0) return CAR_COLORS[k];
+        return CAR_DEFAULT;
+    }
+    // Load fraction 0..1 for a freight car, or null when the car carries no freight component.
+    // Without freight_max (older export) a loaded car counts as full.
+    function carLoadFrac(f) {
+        if (!f || f.loco) return null;
+        var amt = Number(f.freight_amount);
+        if (f.freight_amount == null || !isFinite(amt)) return null;
+        if (amt <= 0 || !f.freight_type || f.freight_type === "None") return 0;
+        var max = Number(f.freight_max);
+        if (isFinite(max) && max > 0) return Math.max(0, Math.min(1, amt / max));
+        return 1;
+    }
+    function loadWord(f) {
+        var lf = carLoadFrac(f);
+        if (lf == null) return "";
+        if (lf <= 0) return "empty";
+        var max = Number(f.freight_max);
+        if (!(isFinite(max) && max > 0)) return "loaded";
+        return lf >= 0.999 ? "full" : "partial";
+    }
+
     function setStatus(text) {
         statusEl.textContent = text;
     }
@@ -1059,7 +1124,13 @@
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
         else if (hit.kind === "facility") openInfo(labelOf(hit.item.kind || hit.item["class"]) || "Facility", hit.item);
-        else openInfo(labelOf(hit.item.name) || "Player", hit.item);
+        else openPlayer(hit.item);
+    }
+
+    function openPlayer(item) {
+        openInfo(labelOf(item.name) || "Player", item, function () {
+            addFollowButton(panelBody, "player", item);
+        }, true);
     }
 
     function collectHits(sx, sy) {
@@ -1223,6 +1294,21 @@
             ctx.arc(s.sx, s.sy, iconChoice === "dots" ? 12 : Math.max(12, iconSize(selection.kind === "switch" ? "switch" : "industry") / 2 + 5), 0, Math.PI * 2);
             ctx.stroke();
         }
+        if (follow && followTarget && (followTarget.kind === "frame" || followTarget.id != null)) {
+            var ft = followItem();
+            if (ft && ft.x != null) {
+                var fp = worldToScreen(ft.x, ft.y);
+                ctx.save();
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                ctx.arc(fp.sx, fp.sy, 18, 0, Math.PI * 2);
+                ctx.strokeStyle = "#7fd3ff";
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+        drawFlash();
     }
 
     // Menu and grace snapshots carry empty lists. Keep drawing the last live
@@ -1561,10 +1647,14 @@
         panel.hidden = true;
         panelBody.textContent = "";
         selection = null;
+        followUi = null;
+        renderConsist();
+        renderLists();
         dirty = true;
     }
 
     function showPanel(title) {
+        followUi = null;
         brakeRowEl = null;
         brakeUi = null;
         suppliesEl = null;
@@ -1671,8 +1761,9 @@
 
     function openEngine(item) {
         selection = item;
-        showPanel(frameName(item, labelOf(item.class) || "Locomotive"));
+        showPanel(frameName(item, prettyType(item) || "Locomotive"));
         addNameRow(item, openEngine);
+        addFollowButton(panelBody, "frame", item);
         brakeRowEl = addRow(panelBody, "Brake applied", Math.round(brakeFrac(item) * 100) + "%");
         addRow(panelBody, "Number", item.number);
         addRow(panelBody, "Type", item.type || item.class);
@@ -1704,13 +1795,16 @@
             note.textContent = "Controls are off until this process is the host in a loaded world.";
             panelBody.appendChild(note);
         }
+        renderConsist();
+        renderLists();
         dirty = true;
     }
 
     function openCar(item) {
         selection = item;
-        showPanel(frameName(item, labelOf(item.type) || "Car"));
+        showPanel(frameName(item, prettyType(item) || "Car"));
         addNameRow(item, openCar);
+        addFollowButton(panelBody, "frame", item);
         brakeRowEl = addRow(panelBody, "Brake", Math.round(brakeFrac(item) * 100) + "%");
         addRow(panelBody, "Number", item.number);
         addRow(panelBody, "Type", labelOf(item.type || item.class));
@@ -1723,6 +1817,8 @@
             renderSupplies(item, suppliesEl);
         }
         addBrakeToggle(item);
+        renderConsist();
+        renderLists();
         dirty = true;
     }
 
@@ -1804,16 +1900,20 @@
         paintBrakeToggle(item);
     }
 
-    function openInfo(title, item, extra) {
+    function openInfo(title, item, extra, noNote) {
         selection = item;
         showPanel(title);
         addRow(panelBody, "Name", labelOf(item.name));
         addRow(panelBody, "Class", labelOf(item.class || item.type || item.kind));
         if (extra) extra();
-        var note = document.createElement("p");
-        note.className = "note";
-        note.textContent = "Shown on the map only. Crane and chute controls are not available.";
-        panelBody.appendChild(note);
+        if (!noNote) {
+            var note = document.createElement("p");
+            note.className = "note";
+            note.textContent = "Shown on the map only. Crane and chute controls are not available.";
+            panelBody.appendChild(note);
+        }
+        renderConsist();
+        renderLists();
         dirty = true;
     }
 
@@ -1826,6 +1926,435 @@
         });
     }
 
+    // ---- Lists, Locate, Follow, coupling bar (XZX-22 items 1-3) -------------------------------
+    // Frame groups for the lists: locos, tenders, cabooses and other cars without freight, freight cars.
+    function frameText(f) {
+        return (String(f.type || "") + " " + String(f["class"] || "")).toLowerCase();
+    }
+    function frameGroup(f) {
+        if (f.loco) return "loco";
+        var t = frameText(f);
+        if (f.is_tender || /tender/.test(t)) return "tender";
+        if (/caboose|waycar|coach|dsprr|dspp|plow|handcar/.test(t)) return "misc";
+        var hasFreightField = Object.prototype.hasOwnProperty.call(f, "freight_amount");
+        if (hasFreightField && f.freight_amount == null && f.freight_type == null) return "misc";
+        return "freight";
+    }
+    function frameKind(f) { return f.loco ? "engine" : "car"; }
+    // "plantationcar_flatcar_stakes" -> "Plantation flatcar stakes"; short form drops the plantation/flatcar prefix.
+    function prettyType(f, short) {
+        var t = labelOf(f && f.type) || labelOf(f && f["class"]).replace(/_C$/, "");
+        if (short) t = t.replace(/^plantationcar_/i, "").replace(/^flatcar_/i, "");
+        else t = t.replace(/^plantationcar_/i, "Plantation ");
+        t = t.replace(/_/g, " ").replace(/ +/g, " ").trim();
+        return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+    }
+    function frameTitle(f) {
+        var n = labelOf(f.number);
+        var base = frameName(f, prettyType(f) || (f.loco ? "Locomotive" : "Car"));
+        return n && base.indexOf(n) < 0 ? base + " #" + n : base;
+    }
+    function playerById(id) {
+        var w = shownWorld();
+        var list = (w && w.players) || [];
+        for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+        return null;
+    }
+
+    // Locate: centre on the item, zoom in to at least 12.5, flash a ring for a few seconds, open its popup.
+    var flash = null;   // { id, until }
+    var flashTimer = null;
+    function flashTick() {
+        flashTimer = null;
+        dirty = true;
+        draw();
+        if (flash && Date.now() < flash.until) flashTimer = setTimeout(flashTick, 90);
+        else { flash = null; dirty = true; draw(); }
+    }
+    function locate(kind, item, openIt) {
+        if (!item || item.x == null || item.y == null) {
+            setHint("No position for that item in the snapshot.");
+            return;
+        }
+        if (follow && !(followTarget && followTarget.id && followTarget.id === item.id)) setFollow(null);
+        view.cx = Number(item.x);
+        view.cy = Number(item.y);
+        view.zoom = Math.min(14, Math.max(view.zoom, 12.5));
+        flash = { id: item.id, until: Date.now() + 3200 };
+        if (!flashTimer) flashTimer = setTimeout(flashTick, 90);
+        if (openIt !== false) openHit({ kind: kind, item: item });
+        dirty = true;
+        draw();
+    }
+    function drawFlash() {
+        if (!flash) return;
+        var w = shownWorld();
+        if (!w) return;
+        var item = frameById(flash.id) || playerById(flash.id);
+        if (!item) {
+            [w.industries, w.facilities].forEach(function (list) {
+                (list || []).forEach(function (it) { if (!item && it.id === flash.id) item = it; });
+            });
+        }
+        if (!item || item.x == null) return;
+        var p = worldToScreen(item.x, item.y);
+        var left = Math.max(0, flash.until - Date.now());
+        var phase = (Date.now() % 900) / 900;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, 14 + 22 * phase, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 236, 120," + (Math.min(1, left / 800) * (1 - phase)).toFixed(3) + ")";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = "#ffec78";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // Follow: any player or frame. followTarget { kind: "player" | "frame", id } ; id null = the first player.
+    var followTarget = { kind: "player", id: null };
+    function followItem() {
+        var w = shownWorld();
+        if (!w || !followTarget) return null;
+        if (followTarget.kind === "frame") return frameById(followTarget.id);
+        var players = w.players || [];
+        if (followTarget.id == null) return players[0] || null;
+        return playerById(followTarget.id);
+    }
+    function followName() {
+        if (!followTarget) return "";
+        var it = followItem();
+        if (followTarget.kind === "frame") return it ? frameTitle(it) : "a car that left the snapshot";
+        if (followTarget.id == null) return "";
+        return it ? (labelOf(it.name) || "player") : "a player who left";
+    }
+    function paintFollow() {
+        var named = follow && followTarget && (followTarget.kind === "frame" || followTarget.id != null);
+        followBtn.textContent = named ? "Following " + followName() + " \u2715" : "Follow";
+        followBtn.title = follow ? "Click (or press Esc) to stop following" : "Follow the first player";
+        followBtn.setAttribute("aria-pressed", follow ? "true" : "false");
+        followBtn.className = named ? "following" : "";
+        if (followUi) followUi();
+    }
+    var followUi = null;   // repaints the Follow button in the open popup, if any
+    function setFollow(target) {
+        if (!target) {
+            follow = false;
+        } else {
+            follow = true;
+            followTarget = target;
+            applyFollow();
+        }
+        paintFollow();
+        dirty = true;
+        draw();
+    }
+    function isFollowing(kind, id) {
+        return !!(follow && followTarget && followTarget.kind === kind && followTarget.id === id);
+    }
+    function addFollowButton(parent, kind, item) {
+        var wrap = document.createElement("div");
+        wrap.className = "actions follow-ctl";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        var loc = document.createElement("button");
+        loc.type = "button";
+        loc.textContent = "Locate";
+        loc.addEventListener("click", function () {
+            var cur = (kind === "frame" ? frameById(item.id) : playerById(item.id)) || item;
+            locate(kind === "frame" ? frameKind(cur) : "player", cur, false);
+        });
+        function paint() {
+            var on = isFollowing(kind, item.id);
+            btn.textContent = on ? "Stop following" : "Follow";
+            btn.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        btn.addEventListener("click", function () {
+            if (isFollowing(kind, item.id)) setFollow(null);
+            else setFollow({ kind: kind, id: item.id });
+            paint();
+        });
+        paint();
+        followUi = paint;
+        wrap.appendChild(btn);
+        wrap.appendChild(loc);
+        parent.appendChild(wrap);
+    }
+
+    // ---- Lists ------------------------------------------------------------------------------
+    var listsEl = document.getElementById("lists");
+    var listsBtn = document.getElementById("lists-open");
+    var listTabsEl = document.getElementById("list-tabs");
+    var listSearch = document.getElementById("list-search");
+    var listBody = document.getElementById("list-body");
+    var LIST_TABS = [
+        { key: "loco", label: "Locos" },
+        { key: "tender", label: "Tenders" },
+        { key: "misc", label: "Caboose & misc" },
+        { key: "freight", label: "Freight" },
+        { key: "player", label: "Players" },
+        { key: "industry", label: "Industries" }
+    ];
+    var listTab = "loco";
+    try { listTab = localStorage.getItem("raillink-listtab") || "loco"; } catch (e) {}
+    if (!LIST_TABS.some(function (t) { return t.key === listTab; })) listTab = "loco";
+
+    function storageSummary(item) {
+        return (item.storages || []).map(function (s) {
+            var name = storageCargo(s, item);
+            return (name || "?") + " " + fmtAmt(s.amount);
+        }).join(" \u00b7 ");
+    }
+    function listRows(key) {
+        var w = shownWorld();
+        if (!w) return [];
+        var rows = [];
+        if (key === "player") {
+            (w.players || []).forEach(function (p) {
+                rows.push({ kind: "player", follow: "player", item: p, title: labelOf(p.name) || "Player", detail: labelOf(p["class"]).replace(/^BP_Player_?|_C$/g, "") });
+            });
+        } else if (key === "industry") {
+            (w.industries || []).forEach(function (it) {
+                rows.push({ kind: "industry", item: it, title: labelOf(it.name) || labelOf(it.type) || "Industry", detail: storageSummary(it) });
+            });
+            dedupedFacilities(w).forEach(function (it) {
+                rows.push({ kind: "facility", item: it, title: labelOf(it.name) || labelOf(it.kind) || "Facility", detail: labelOf(it.kind) });
+            });
+        } else {
+            (w.frames || []).forEach(function (f) {
+                if (frameGroup(f) !== key) return;
+                var bits = [prettyType(f)];
+                if (labelOf(f.number)) bits.push("#" + labelOf(f.number));
+                if (f.freight_type && f.freight_type !== "None") bits.push(freightLabel(f.freight_type) + " " + fmtAmt(f.freight_amount) + (f.freight_max ? "/" + fmtAmt(f.freight_max) : ""));
+                else if (key === "freight") bits.push("empty");
+                if (brakeFrac(f) >= 0.01) bits.push("brake " + Math.round(brakeFrac(f) * 100) + "%");
+                if (f.speed != null && Math.abs(Number(f.speed)) > 0.2) bits.push(Math.abs(Number(f.speed)).toFixed(1) + " m/s");
+                rows.push({ kind: frameKind(f), follow: "frame", item: f, title: frameTitle(f), detail: bits.filter(Boolean).join(" \u00b7 ") });
+            });
+        }
+        rows.sort(function (a, b) { return a.title.localeCompare(b.title, undefined, { numeric: true }) || String(a.item.id).localeCompare(String(b.item.id)); });
+        return rows;
+    }
+    function rowMatches(row, q) {
+        if (!q) return true;
+        var it = row.item;
+        var hay = [row.title, row.detail, it.name, it.number, it.type, it["class"], it.kind, it.freight_type, customName(it)].map(function (v) { return String(v == null ? "" : v); }).join(" ").toLowerCase();
+        return q.split(/\s+/).every(function (word) { return !word || hay.indexOf(word) >= 0; });
+    }
+    function renderListTabs() {
+        if (!listTabsEl) return;
+        listTabsEl.textContent = "";
+        LIST_TABS.forEach(function (t) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.className = "tab";
+            b.textContent = t.label + " (" + listRows(t.key).length + ")";
+            b.setAttribute("aria-pressed", t.key === listTab ? "true" : "false");
+            b.addEventListener("click", function () {
+                listTab = t.key;
+                try { localStorage.setItem("raillink-listtab", listTab); } catch (e) {}
+                renderLists();
+            });
+            listTabsEl.appendChild(b);
+        });
+    }
+    function renderLists() {
+        if (!listsEl || listsEl.hidden || !listBody) return;
+        renderListTabs();
+        var q = String((listSearch && listSearch.value) || "").trim().toLowerCase();
+        var rows = listRows(listTab).filter(function (r) { return rowMatches(r, q); });
+        var keep = listBody.scrollTop || 0;
+        listBody.textContent = "";
+        if (!rows.length) {
+            var none = document.createElement("p");
+            none.className = "note";
+            none.textContent = shownWorld() ? (q ? "Nothing matches \u201c" + q + "\u201d." : "None in this world.") : "Waiting for world.json.";
+            listBody.appendChild(none);
+        }
+        rows.forEach(function (row) {
+            var line = document.createElement("div");
+            line.className = "lrow" + (selection && selection.id === row.item.id ? " sel" : "");
+            var text = document.createElement("button");
+            text.type = "button";
+            text.className = "lname";
+            text.title = "Locate and open";
+            var sw = document.createElement("i");
+            sw.className = "swatch";
+            sw.style.background = rowSwatch(row);
+            var strong = document.createElement("strong");
+            strong.textContent = row.title;
+            var small = document.createElement("small");
+            small.textContent = row.detail || "";
+            text.appendChild(sw);
+            text.appendChild(strong);
+            text.appendChild(small);
+            text.addEventListener("click", function () { locate(row.kind, row.item, true); renderLists(); });
+            line.appendChild(text);
+            var loc = document.createElement("button");
+            loc.type = "button";
+            loc.textContent = "Locate";
+            loc.addEventListener("click", function () { locate(row.kind, row.item, true); renderLists(); });
+            line.appendChild(loc);
+            if (row.follow) {
+                var fb = document.createElement("button");
+                fb.type = "button";
+                var on = isFollowing(row.follow, row.item.id);
+                fb.textContent = on ? "Stop" : "Follow";
+                fb.title = on ? "Stop following" : "Follow on the map";
+                fb.setAttribute("aria-pressed", on ? "true" : "false");
+                fb.addEventListener("click", function () {
+                    if (isFollowing(row.follow, row.item.id)) setFollow(null);
+                    else setFollow({ kind: row.follow, id: row.item.id });
+                    renderLists();
+                });
+                line.appendChild(fb);
+            }
+            listBody.appendChild(line);
+        });
+        listBody.scrollTop = keep;
+    }
+    function rowSwatch(row) {
+        if (row.kind === "engine") return colors.locos;
+        if (row.kind === "car") return carBaseColor(row.item);
+        if (row.kind === "player") return "#4f8cff";
+        if (row.kind === "facility") return "#6a8caf";
+        return "#7d9a6a";
+    }
+    function setLists(open) {
+        if (!listsEl) return;
+        listsEl.hidden = !open;
+        if (listsBtn) listsBtn.setAttribute("aria-pressed", open ? "true" : "false");
+        if (open) {
+            if (typeof setSettings === "function") setSettings(false);
+            renderLists();
+        }
+    }
+
+    // ---- Coupling bar --------------------------------------------------------------------------
+    // The consist of the selected frame, walked through coupled_front / coupled_rear. Links are per car
+    // (a car may be turned round), so from each car the onward link is whichever one does not point back.
+    var consistEl = document.getElementById("consist");
+    function walkConsist(start, firstId, byId, seen) {
+        var out = [];
+        var prev = start.id;
+        var id = firstId;
+        var end = "open";
+        while (id) {
+            var cur = byId[id];
+            if (!cur) { end = "unknown"; break; }
+            if (seen[cur.id]) { end = "loop"; break; }
+            if (out.length >= 120) { end = "cap"; break; }
+            seen[cur.id] = true;
+            out.push(cur);
+            var next;
+            if (cur.coupled_front === prev) next = cur.coupled_rear;
+            else if (cur.coupled_rear === prev) next = cur.coupled_front;
+            else { end = "oneway"; break; }
+            prev = cur.id;
+            id = next;
+        }
+        return { cars: out, end: id ? end : "open" };
+    }
+    function consistOf(item) {
+        var w = shownWorld();
+        var byId = {};
+        ((w && w.frames) || []).forEach(function (f) { byId[f.id] = f; });
+        var me = byId[item.id] || item;
+        var seen = {};
+        seen[me.id] = true;
+        var front = walkConsist(me, me.coupled_front, byId, seen);
+        var rear = walkConsist(me, me.coupled_rear, byId, seen);
+        return { cars: front.cars.slice().reverse().concat([me]).concat(rear.cars), frontEnd: front.end, rearEnd: rear.end, me: me };
+    }
+    var END_TEXT = {
+        open: "\u22a3 uncoupled",
+        unknown: "? linked car not in snapshot",
+        loop: "\u21ba loop",
+        cap: "\u2026 more",
+        oneway: "\u26a0 link not returned"
+    };
+    function renderConsist() {
+        if (!consistEl) return;
+        var sel = selection;
+        if (!sel || !(sel.kind === "engine" || sel.kind === "car")) {
+            consistEl.hidden = true;
+            consistEl.textContent = "";
+            return;
+        }
+        var live = frameById(sel.id);
+        if (!live) { consistEl.hidden = true; return; }
+        var c = consistOf(live);
+        consistEl.textContent = "";
+        var head = document.createElement("div");
+        head.className = "consist-head";
+        var locos = c.cars.filter(function (f) { return f.loco; }).length;
+        var braked = c.cars.filter(function (f) { return brakeFrac(f) >= 0.5; }).length;
+        head.textContent = c.cars.length === 1 ? "Not coupled to anything" :
+            "Train: " + c.cars.length + " frames (" + locos + " loco" + (locos === 1 ? "" : "s") + ")" + (braked ? " \u00b7 " + braked + " braked" : "") + " \u00b7 front of the selected car is on the left";
+        consistEl.appendChild(head);
+        var strip = document.createElement("div");
+        strip.className = "consist-strip";
+        function endMark(kind, side) {
+            var e = document.createElement("span");
+            e.className = "cend " + kind + " " + side;
+            e.textContent = END_TEXT[kind] || kind;
+            e.title = kind === "open" ? "Uncoupled end" : END_TEXT[kind];
+            strip.appendChild(e);
+        }
+        endMark(c.frontEnd, "front");
+        c.cars.forEach(function (f, i) {
+            if (i > 0) {
+                var link = document.createElement("span");
+                link.className = "clink";
+                link.textContent = "\u2013";
+                strip.appendChild(link);
+            }
+            var chip = document.createElement("button");
+            chip.type = "button";
+            var bf = brakeFrac(f);
+            chip.className = "chip" + (f.id === live.id ? " sel" : "") + (f.loco ? " loco" : "") + (bf >= 0.01 ? " braked" : "");
+            var sw = document.createElement("i");
+            sw.className = "swatch";
+            sw.style.background = f.loco ? colors.locos : carBaseColor(f);
+            var lf = carLoadFrac(f);
+            if (!f.loco && lf != null) sw.style.boxShadow = "inset 0 -" + Math.round(10 * lf) + "px 0 rgba(255,255,255,0.55)";
+            var t = document.createElement("span");
+            var num = labelOf(f.number);
+            var nm = frameName(f, prettyType(f, true));
+            t.textContent = (nm.length > 16 ? nm.slice(0, 15) + "\u2026" : nm) + (num && nm.indexOf(num) < 0 ? " " + num : "");
+            chip.appendChild(sw);
+            chip.appendChild(t);
+            if (bf >= 0.01) chip.style.borderBottomColor = "rgba(" + BRAKE_RGB.join(",") + "," + Math.max(0.35, bf).toFixed(2) + ")";
+            chip.title = frameTitle(f) + " \u00b7 " + prettyType(f) + (f.freight_type && f.freight_type !== "None" ? " \u00b7 " + freightLabel(f.freight_type) + " " + fmtAmt(f.freight_amount) : "") + " \u00b7 " + brakeText(f);
+            chip.addEventListener("click", function () {
+                var cur = frameById(f.id) || f;
+                var p = worldToScreen(cur.x, cur.y);
+                if (!onScreen(p, -40)) { view.cx = Number(cur.x); view.cy = Number(cur.y); }
+                openHit({ kind: frameKind(cur), item: cur });
+            });
+            strip.appendChild(chip);
+        });
+        endMark(c.rearEnd, "rear");
+        var keepLeft = consistEl.dataset ? Number(consistEl.dataset.scroll || 0) : 0;
+        var sameTrain = consistEl.dataset && consistEl.dataset.train === c.cars.map(function (f) { return f.id; }).join(",");
+        consistEl.appendChild(strip);
+        consistEl.hidden = false;
+        // keep the selected chip in view; keep the user's scroll while the train and selection stay the same
+        try {
+            var selChip = null;
+            for (var k = 0; k < strip.children.length; k++) if (/\bsel\b/.test(strip.children[k].className || "")) selChip = strip.children[k];
+            if (sameTrain && consistEl.dataset.sel === live.id) strip.scrollLeft = keepLeft;
+            else if (selChip && strip.clientWidth) strip.scrollLeft = Math.max(0, selChip.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + selChip.offsetWidth / 2);
+            strip.addEventListener("scroll", function () { consistEl.dataset.scroll = String(strip.scrollLeft); });
+            consistEl.dataset.train = c.cars.map(function (f) { return f.id; }).join(",");
+            consistEl.dataset.sel = live.id;
+            consistEl.dataset.scroll = String(strip.scrollLeft);
+        } catch (e) {}
+    }
+
     function playerZ() {
         var players = world && world.players || [];
         if (!players.length || players[0].z == null) return 0;
@@ -1833,10 +2362,11 @@
     }
 
     function applyFollow() {
-        var players = world && world.players || [];
-        if (!follow || drag || !players.length || players[0].x == null) return;
-        view.cx = Number(players[0].x);
-        view.cy = Number(players[0].y);
+        if (!follow || drag) return;
+        var t = followItem();
+        if (!t || t.x == null || t.y == null) return;
+        view.cx = Number(t.x);
+        view.cy = Number(t.y);
         dirty = true;
     }
 
@@ -1919,6 +2449,7 @@
             applyFollow();
             describeWorld();
             if (selection && selection.id) refreshSelection();
+            try { renderConsist(); renderLists(); paintFollow(); } catch (e) {}
             try { tidyNames(); } catch (e) {}
             updateOverlay();
             dirty = true;
@@ -2049,8 +2580,7 @@
         var dy = ev.clientY - drag.y;
         if (Math.hypot(dx, dy) > 4) drag.moved = true;
         if (!drag.moved) return;
-        follow = false;
-        followBtn.setAttribute("aria-pressed", "false");
+        if (follow) setFollow(null);
         var shifted = screenToWorld(view.w / 2 - dx, view.h / 2 - dy, drag.cx, drag.cy);
         var origin = screenToWorld(view.w / 2, view.h / 2, drag.cx, drag.cy);
         view.cx = drag.cx + (shifted.x - origin.x);
@@ -2098,6 +2628,7 @@
     var settingsBtn = document.getElementById("settings-open");
     function setSettings(open) {
         settingsEl.hidden = !open;
+        if (open && listsEl && !listsEl.hidden) setLists(false);
         settingsBtn.setAttribute("aria-pressed", open ? "true" : "false");
     }
     function bindColor(id, key) {
@@ -2177,11 +2708,20 @@
     }
 
     followBtn.addEventListener("click", function () {
-        follow = !follow;
-        followBtn.setAttribute("aria-pressed", follow ? "true" : "false");
-        applyFollow();
-        draw();
+        if (follow) setFollow(null);
+        else setFollow({ kind: "player", id: null });
+        renderLists();
     });
+    window.addEventListener("keydown", function (ev) {
+        if (ev && ev.key === "Escape" && follow && !(document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName || ""))) {
+            setFollow(null);
+            renderLists();
+        }
+    });
+    if (listsBtn) listsBtn.addEventListener("click", function () { setLists(listsEl.hidden); });
+    var listsClose = document.getElementById("lists-close");
+    if (listsClose) listsClose.addEventListener("click", function () { setLists(false); });
+    if (listSearch) listSearch.addEventListener("input", function () { renderLists(); });
     teleportBtn.addEventListener("click", function () {
         teleportMode = !teleportMode;
         teleportBtn.setAttribute("aria-pressed", teleportMode ? "true" : "false");
@@ -2201,6 +2741,7 @@
     document.getElementById("close").addEventListener("click", clearPanel);
 
     window.addEventListener("resize", function () { resize(); draw(); });
+    paintFollow();
     resize();
     preloadIcons();
     loadNames();

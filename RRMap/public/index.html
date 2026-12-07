@@ -25,6 +25,7 @@
   </label>
   <button id="zoom-out" type="button" title="Zoom out">−</button>
   <button id="zoom-in" type="button" title="Zoom in">+</button>
+  <button id="lists-open" type="button" aria-pressed="false" aria-controls="lists" title="Lists of locos, cars, players and industries">Lists</button>
   <button id="follow" type="button" aria-pressed="true">Follow</button>
   <button id="teleport" type="button" aria-pressed="false">Teleport</button>
   <button id="settings-open" type="button" aria-pressed="false" aria-controls="settings">Settings</button>
@@ -44,6 +45,16 @@
   </div>
   <div id="chooser-body"></div>
 </aside>
+<aside id="lists" hidden>
+  <div class="sheet-head">
+    <h2>Lists</h2>
+    <button id="lists-close" type="button">Close</button>
+  </div>
+  <div id="list-tabs" class="tabs"></div>
+  <input id="list-search" type="search" placeholder="Search name, number, type, cargo" autocomplete="off">
+  <div id="list-body"></div>
+</aside>
+<div id="consist" hidden></div>
 <aside id="settings" hidden>
   <div class="sheet-head">
     <h2>Settings</h2>
