@@ -44,8 +44,11 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 
 ### Top bar and Settings
 
-- **Ground** (top bar): Auto (the game's own map image for the level), game map + height lines, game minimap, none, or the old Pine Valley / Lake Valley tiles (manual only).
-- **Follow** keeps you centred; **Teleport** turns on teleport clicks (host only); **+ / -** zoom.
+- **Ground** (top bar): Auto (the game's own map image for the level), game map + height lines, game minimap, none, or (manual only) the old RROx backgrounds: Pine Valley and Lake Valley hi-res tiles, the same tiles inverted, the five Pine Valley community maps (topo light / dark / with names, relief sand / grey) and the three Lake Valley satellite maps. These are from the old game version and only line up with the Pine Valley and Lake Valley levels. The images are in `RRMap\public\bg` (about 10.9 MB, in git).
+- **Follow** follows the first player; while following it reads **Following <name> ✕** and a click (or Esc, or dragging the map) stops it. Any player, loco or car can be followed from the Lists or its popup. **Teleport** turns on teleport clicks (host only); **+ / -** zoom.
+- **Lists:** locos, tenders, caboose and misc, freight cars, players and industries (with water, sand, coal and firewood stops), each with a search box (name, number, type or cargo). **Locate** centres and zooms on the item, flashes a ring and opens its popup; **Follow / Stop following** on locos, cars and players.
+- **Coupling bar:** when a car or loco is selected, a strip at the bottom shows its whole train (coupled front/rear). Click a car to select it. The ends say **uncoupled**, or **link unknown** / **one-way link** when the export is inconsistent. A red underline means that car's brake is on.
+- **Layers:** turn industries, fuel/water stops, switches, locos, cars, players and each track type on or off; the choice is saved in this browser. Tracks are coloured by type (plain track, wooden trestle, steel trestle, truss bridge, wall, ballast bank, bumper; legend in the panel). Cars are coloured by type (old RROx colours) and filled by load: outline only = empty, part filled = partly loaded, solid = full (or loaded with an unknown capacity). At closer zoom a cargo icon sits above loaded cars. Untick the colour-by-type box under **Cars** in Layers to get the plain car icons back. The brake tint and red outline still show on top.
 - The small badge next to the status text says how the page gets updates: **live · hub** (pushed through the hub), **live · files** (pushed by the map server watching the bridge folder, no hub) or **polling** (no live stream; the page asks every second, as before). All three show the same map; live is just quicker. **Status** opens the status page.
 - **Settings** button:
   - **Tracks / Switches / Locomotives** colours; **Reset colors** restores the defaults.
@@ -56,8 +59,9 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 ### Clicking things
 
 - Click a switch to see its routes and flip it (host only). If a click lands on several things, a **Choose** list opens.
-- Click a loco for its controls (regulator, brake, reverser, whistle; host only) and its **Supplies**: sand, boiler water, firebox fuel (coal or firewood), tender water and tender fuel, each as `amount / max (percent)`. A bar turns red under 15%. A dash means the export has no value yet (supplies need the game restarted onto the current RRWorld build). Amounts are in game units.
-- Click a car for its brake and freight. A tender car also shows its own water and fuel.
+- Click a loco for its controls (regulator, brake, reverser, whistle, and **Generator** / **Compressor** hand valves 0 to 1 where the loco has them; host only; the valves need the game restarted onto the current RRWorld build, and the result shows under the sliders) and its **Supplies**: sand, boiler water, firebox fuel (coal or firewood), tender water and tender fuel, each as `amount / max (percent)`. A bar turns red under 15%. A dash means the export has no value yet (supplies need the game restarted onto the current RRWorld build). Amounts are in game units.
+- Click a car for its brake and freight (cargo icon, name, `amount / max`, empty / partial / full). A tender car also shows its own water and fuel.
+- Click an industry for its inputs and outputs: cargo icon, cargo name and `amount / max`. Water towers, water wells, sand houses, coal towers and firewood racks show what they hold the same way. Cargo names and the max need the game restarted onto the current RRWorld build; before that only a few certain ones (water, sand, coal, firewood, crane cargo) are named. Read-only: crane and chute controls are not available.
 - **Car brakes (host only):** the car popup has one button, **Brake: Off (click to apply)** / **Brake: On (click to release)**. Off sends 0, On sends 100%. The label comes from the latest snapshot (50% or more counts as On), so it changes about a second after the game acts, not when you click; the result ("Done: ..." or "Failed: ...") shows under the button. A car with coupled cars also gets **Release brakes on this train**, which sets 0 on every coupled car. The button is greyed out when you are not the host of a loaded world, or when the game is still on an RRWorld build without car brakes (restart the game onto it). The brake tint on the map follows the next snapshot.
 - With Teleport on, a click moves you to that spot (host only). The game adds 500 to the height.
 
@@ -83,7 +87,7 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
   - `tick error`, `command error` or `startup FAILED` lines, or no new lines at all, mean restart the game. Also look for `LUA_ERRRUN` in `ue4ss\UE4SS.log`.
 - **"Port 4732 already in use" or the page is old:** run `kill_map.bat`, then `map.bat`.
 - **A command never answers:** you are not the host, the id is from an older game session (ids change every load), or the exporter is stalled (see above).
-- **No supplies or no rename box:** restart the game so the current `export.lua` and `commands.lua` are loaded.
+- **No supplies, no rename box, valve sliders greyed out or industry cargo shown as "?":** restart the game so the current `export.lua` and `commands.lua` are loaded.
 - **Pencil greyed out:** the map server is older than the page; run `map.bat` again.
 - **Status page says "Hub: off" with a note:** the hub is not running or `hub.token` could not be read. The map still works on the files. Run `map.bat` again to start the hub, and read `RRMap\logs\hub.log`.
 - **A command says "the hub did not confirm the command":** the hub stopped answering while the command was in flight. Look at Events before sending it again (it may already be queued). The map switches to the files within a few seconds.

@@ -55,7 +55,7 @@ Phase 6 — push updates (no Lua change, no game restart needed). Ctrl+F5 the pa
 35. Run kill_map.bat, then node server.js alone: the badge says "live · files" and the map still updates. Stop the server: within about 5 seconds the badge says "polling" and the stale overlay rules are unchanged. Run map.bat: "live · hub" again.
 36. Leave the map open through a game restart (menu, load, grace): no flicker, the last good world stays until the new boot exports, as before.
 
-Car brakes — restart the game onto the current RRWorld build first (commands.lua 2398048F925A, export.lua 55BC561AC0A3), then Ctrl+F5 the page. You must be the host.
+Car brakes — restart the game onto the current RRWorld build first (commands.lua 2398048F925A, export.lua 55BC561AC0A3, or the later build below), then Ctrl+F5 the page. You must be the host.
 
 37. Click a car with its brake off. The popup button says "Brake: Off (click to apply)". Click it: the hint says Sent set_car_brake, then the result under the button says "Done: car brake 1.00 via SetBrakeValue, readback 1.00; N of M coupled cars also changed". Within about a second the button says "Brake: On", the Brake row says 100% and the car turns red. In the game the car's brake is on.
 38. Read N of M in that result. 0 of M means the brake is per car. M of M means the game spreads one car's brake over the whole train. Write the answer in HANDOFF.md.
@@ -63,3 +63,21 @@ Car brakes — restart the game onto the current RRWorld build first (commands.l
 40. Release brakes on this train (needs a coupled car): every coupled car goes to 0% and the result says "train brake 0.00: N cars set".
 41. Open the map before restarting the game (old build): the button is greyed with "Restart the game onto the new RRWorld build". Join as a client: greyed with the host message, and a hand-sent set_car_brake acks "not host".
 42. Check RRWorld.log has "cmd set_car_brake id=... ok=true" lines and events.jsonl has the acks. The game keeps running.
+
+Map lists, follow, coupling bar, layers, backgrounds (XZX-22) — no game restart, Ctrl+F5 the page.
+
+43. Lists: each tab (Locos, Tenders, Caboose & misc, Freight, Players, Industries) shows a count; typing in the search box filters by name, number, type or cargo. Locate centres, zooms, flashes a ring for about 3 s and opens the popup.
+44. Follow: Follow on a loco row or in a car popup keeps that car centred as it moves; the top button reads "Following <name> ✕". Clicking it, pressing Esc or dragging the map stops following. Following a player works the same.
+45. Coupling bar: click a car in a train. The strip at the bottom lists the whole train with the selected car outlined; clicking another car selects it. The free ends say "uncoupled". A braked car has a red underline.
+46. Tracks: wooden trestles orange, steel trestles light blue, truss bridges blue, walls grey with a bed, ballast banks khaki, the bumper red with a stop bar. The Layers panel legend matches, with counts. Unticking a type draws it as plain track (ballast banks disappear).
+47. Cars: coloured by type; an empty car is an outline, a loaded car is filled (partly when the build sends a capacity). Zoomed in, loaded cars carry a cargo icon. Brake tint and the red brake outline still show.
+48. Layers: untick Cars, Switches and Wooden trestle; reload the page (Ctrl+F5): they stay off. Tick them again.
+49. Ground: pick each old background (Pine Valley topo/relief maps, Lake Valley satellite maps, inverted hi-res tiles). Each draws under the tracks without a 404 (check RRMap\public\bg has bg1-5 and bg8-10).
+
+Cargo, stops and valves (XZX-23) — restart the game onto this RRWorld build (commands.lua BCBB5F98F3E2, export.lua 0711E8B7AC31), then Ctrl+F5. Valves need you to be the host.
+
+50. Click the Sawmill, smelter and Log Camp. Each Input / Output row shows a cargo icon, cargo name and amount / max. world.json industries[].storages[] now have "holds" and "max". No row reads "?" unless the game sends nothing for it (write any such industry in HANDOFF.md).
+51. Click a water tower, water well, sand house, coal tower and the woodrick. Each shows what it holds as amount / max (Water, Sand, Coal, Firewood). world.json facilities[] have "stores"; the coal mine is no longer listed as a facility.
+52. Click a loaded freight car: "Lumber 3 / 8 (partial)" style, and the map fill matches. world.json frames[] have "freight_max" for loaded cars.
+53. Click a loco that shows Generator or Compressor sliders (the Shay, Porter and Mosca sent no compressor valve on the old build; if no loco shows them, write that in HANDOFF.md). Move the Generator slider: the result under the sliders says "done (called SetHandvalveGenerator, value ...)" and the valve moves in the game. Same for Compressor. A loco without them says "This loco has no generator or compressor valve."
+54. Joined as a client the valve sliders are greyed, and a hand-sent engine_control generator acks "not host". RRWorld.log shows no tick or command errors; the game keeps running.
