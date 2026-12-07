@@ -445,6 +445,90 @@ return function(config, util, ipc, export)
         return false, "unknown command"
     end
 
+    -- Once per world load (export.load_token), after the grace period, host only: put the
+    -- brakes on every locomotive (SetBrakeValue 1.0) and leave tenders, freight and cabooses
+    -- alone. Retries for a few seconds if no cars have spawned yet. Never writes the inbox.
+    local AUTO_BRAKE_EMPTY_TRIES = 50
+    local auto_brake = { applied_token = nil, seen_token = nil, empty_tries = 0 }
+
+    local function frame_label(car)
+        local name = util.read_text(car, "FrameName")
+        local typ = util.read_text(car, "FrameType")
+        local id = util.id_of(car) or "?"
+        if name ~= "" and typ ~= "" then return name .. " (" .. typ .. ", " .. id .. ")" end
+        if name ~= "" then return name .. " (" .. id .. ")" end
+        if typ ~= "" then return typ .. " " .. id end
+        return id
+    end
+
+    -- Returns true when brakes were applied this tick, so poll() can trigger an immediate export.
+    local function maybe_auto_brake()
+        if not export or not export.load_token or not export.is_live then return false end
+        local token = export.load_token()
+        if auto_brake.seen_token ~= token then
+            auto_brake.seen_token = token
+            auto_brake.empty_tries = 0
+        end
+        if auto_brake.applied_token == token then return false end
+        if not export.is_live() then return false end
+        if config.auto_brake_locos_on_load == false then
+            auto_brake.applied_token = token
+            util.log("auto-brake locos on load: off")
+            return false
+        end
+        local gm = game_mode()
+        if gm and not is_host(gm) then
+            auto_brake.applied_token = token
+            util.log("auto-brake locos on load: skipped (not host)")
+            return false
+        end
+        local frames = util.find_first(FRAME_CLASSES)
+        if #frames == 0 then
+            auto_brake.empty_tries = auto_brake.empty_tries + 1
+            if auto_brake.empty_tries < AUTO_BRAKE_EMPTY_TRIES then
+                if auto_brake.empty_tries == 1 or auto_brake.empty_tries % 10 == 0 then
+                    util.log("auto-brake locos on load: waiting for cars (" .. auto_brake.empty_tries .. ")")
+                end
+                return false
+            end
+            auto_brake.applied_token = token
+            local msg = "no cars after " .. tostring(AUTO_BRAKE_EMPTY_TRIES) .. " ticks, skipped"
+            util.log("auto-brake locos on load: " .. msg)
+            ipc.ack(export.boot_id(), 0, "auto_brake_locos", false, msg)
+            return false
+        end
+        local done, failed, skipped = 0, 0, 0
+        for i = 1, #frames do
+            local car = frames[i]
+            if util.read_bool(car, "bIsPreviewModel") then
+                skipped = skipped + 1
+            elseif util.read_bool(car, "bIsLoco") then
+                local ok, method, got, err = set_one_brake(car, 1.0)
+                local label = frame_label(car)
+                local msg
+                if ok then
+                    done = done + 1
+                    msg = "loco " .. label .. ": brake 1.00 via " .. tostring(method) .. ", readback " .. fmt(got)
+                else
+                    failed = failed + 1
+                    if method then
+                        msg = "loco " .. label .. ": called " .. method .. ", brake stayed " .. fmt(got)
+                    else
+                        msg = "loco " .. label .. ": " .. tostring(err or "no setter")
+                    end
+                end
+                util.log("auto-brake locos on load: " .. msg)
+                ipc.ack(export.boot_id(), 0, "auto_brake_locos", ok and true or false, msg)
+            end
+        end
+        auto_brake.applied_token = token
+        local summary = string.format("applied to %d of %d locos (%d other cars left alone)", done, done + failed, #frames - done - failed - skipped)
+        if failed > 0 then summary = summary .. ", " .. failed .. " failed" end
+        util.log("auto-brake locos on load: " .. summary)
+        ipc.ack(export.boot_id(), 0, "auto_brake_locos", failed == 0, summary)
+        return done > 0 or failed > 0
+    end
+
     local M = {}
 
     function M.poll()
@@ -463,6 +547,7 @@ return function(config, util, ipc, export)
             ipc.ack(export.boot_id(), id, cmd, success and true or false, msg)
             util.log(string.format("cmd %s id=%s ok=%s %s", cmd, tostring(id), tostring(success and true or false), tostring(msg or "")))
         end)
+        if maybe_auto_brake() then ran = true end
         return ran
     end
 

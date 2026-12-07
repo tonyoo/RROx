@@ -62,6 +62,7 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `1d9cfa3` | XZX-22 items 4-6: track colours by spline type with legend and bumpers, cars by type and load with cargo icons (`RRMap/public/icons/products`, old RROx art), layer toggles. Map only. |
 | `6ab5e7a` | XZX-22 item 7: old RROx community backgrounds in `RRMap/public/bg` (bg1-5, bg8-10, 10.9 MB) and the inverted hi-res tile choices; `server.js` serves `.jpg`. |
 | `06d30a4` | XZX-23 items 8-10: storage cargo/max, facility stores, `freight_max`, generator/compressor valves (`export.lua`, `commands.lua`, `bridge.js`, `map.js`). Lua change: needs a game restart. |
+| auto-brake commit | XZX-25: `auto_brake_locos_on_load` (config, default true). After grace, host only, once per world load (`export.load_token`, incremented on LoadMap and when the game mode name changes): `SetBrakeValue(1.0)` on each `bIsLoco` frame, pcall/readback, one events.jsonl ack per loco plus a summary. Retries 50 ticks if no cars yet. Tenders/freight/caboose untouched. Lua change: needs a game restart. |
 
 Everything in this table is pushed to `origin/prototype`. Standing rule from Anthony: push `prototype` right after every commit (plain `git push origin prototype`, never force, never touch `Archived-version`). The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
@@ -199,6 +200,15 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 - Not proven live: the game was not running when this was installed, so `holds`, `max`, `stores`, `freight_max` and the valve setters are tested only against mocks (`lupa` mock of the UE4SS objects, and a fake exporter driving the real map in headless Chrome). On the old build the Shay, Porter and Mosca exported `handvalve` null, so they may have no compressor valve at all. Checklist 50-54.
 - Backups: `RRMap\bak-lists`, `bak-layers`, `bak-bg`, `bak-partb`; `RRWorld\bak-gap` (repo copies) and `RRWorld\bak-gap\installed` (the game's copies before install).
 
+## Auto-brake locos on load (XZX-25, 2026-12-06)
+
+- Config: `RRWorld\Scripts\config.lua` `auto_brake_locos_on_load = true`. An explicit `false` turns it off; a missing key still means on. Restart the game after editing. Host only (`is_host`); a client logs one skip line and does not touch brakes.
+- Load detection: `export.lua` increments `state.load_token` in `on_load_map` (`RegisterLoadMapPostHook`) and when the game mode name changes in `tick` (a different world or save). Both also restart the 20 s grace period, same as before. `commands.poll` (every 100 ms) runs `maybe_auto_brake` after reading the inbox. It waits until `export.is_live()` (grace is over). It keys the work on `load_token`, so it does not re-fire every tick, and it does fire again after a later load. It does not use `boot_id` (that is per script start, not per world).
+- If `FindAllOf("Framecar")` is empty it retries for 50 ticks (~5 s) and then writes one failed event "no cars after 50 ticks, skipped". Preview models are skipped. A locomotive is `bIsLoco` (not a type-name guess), so tenders, freight and cabooses are left alone.
+- Setter: the existing `set_one_brake` path, `SetBrakeValue(1.0)` then `ControlsSetBrakeValue`, pcall and `MyBrake.BrakeValue` readback. Each loco gets an `ipc.ack` (`cmd` `auto_brake_locos`, `id` 0, `type` ack) so it shows in events.jsonl; a summary line follows. Applying also makes `poll()` return true so the same tick exports a snapshot with the new brake values. The live inbox is not written.
+- Not proven live: mock-tested only (`lua/test_auto_brake.py`). Checklist 55-58.
+- Backup: `RRWorld\bak-autobrake` (repo and installed copies).
+
 ## Lua layout
 
 `RRWorld\Scripts\`: `config.lua`, `util.lua`, `ipc.lua`, `export.lua`, `commands.lua`, `main.lua`. Loaded from `Scripts\main.lua`. The live tick is 100 ms. World export is every 10 polls, or immediately after a command. Tracks every 15 s. Log line for a good boot: `ready: phase 2 commands`.
@@ -207,7 +217,7 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 
 ## Where the work stopped
 
-Latest (6 Dec 2026, evening): XZX-22 and XZX-23 are built and pushed (`97c978f`, `1d9cfa3`, `6ab5e7a`, `06d30a4`). The new Lua is installed in the game folder (hash-matched) but needs Anthony to restart the game; checklist 43-49 need only Ctrl+F5, 50-54 need the restart. Older notes below.
+Latest (6 Dec 2026, evening): XZX-25 (auto-brake locos on load) is built; confirm the commit hash in the table above after the push. XZX-22 and XZX-23 were already pushed (`97c978f`, `1d9cfa3`, `6ab5e7a`, `06d30a4`). The new Lua is installed in the game folder (hash-matched) but needs Anthony to restart the game; checklist 43-49 need only Ctrl+F5, 50-54 need the restart. Older notes below.
 
 Phase 0, 1, and 2 source are committed and the 12:51 boot proved switch, regulator, and a teleport near-miss. Phase 3 map exists on disk and is uncommitted. Anthony has used the page. He rejected the Lake Valley image on Aurora Falls, and that default is fixed. He then asked for the Settings color menu, and that is in `RRMap\public`.
 

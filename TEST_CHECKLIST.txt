@@ -81,3 +81,10 @@ Cargo, stops and valves (XZX-23) — restart the game onto this RRWorld build (c
 52. Click a loaded freight car: "Lumber 3 / 8 (partial)" style, and the map fill matches. world.json frames[] have "freight_max" for loaded cars.
 53. Click a loco that shows Generator or Compressor sliders (the Shay, Porter and Mosca sent no compressor valve on the old build; if no loco shows them, write that in HANDOFF.md). Move the Generator slider: the result under the sliders says "done (called SetHandvalveGenerator, value ...)" and the valve moves in the game. Same for Compressor. A loco without them says "This loco has no generator or compressor valve."
 54. Joined as a client the valve sliders are greyed, and a hand-sent engine_control generator acks "not host". RRWorld.log shows no tick or command errors; the game keeps running.
+
+Auto-brake locomotives on load (XZX-25) — restart the game onto this RRWorld build (commands.lua, export.lua, config.lua with auto_brake_locos_on_load = true). You must be the host.
+
+55. Load Aurora Falls and wait out the 20 second grace period. Each locomotive has its brake on in the game and on the map (tint and the loco popup). Tenders, freight cars and cabooses are unchanged. RRWorld.log has "auto-brake locos on load: applied to N of N loco(s)" and events.jsonl has one auto_brake_locos line per loco (cmd auto_brake_locos, id 0) plus a summary line.
+56. Leave the world running for a minute: no further auto-brake lines are written. Quit to the menu (or load a different save) and load a world again: after grace the locos are braked again, and new auto_brake_locos events appear for that load.
+57. Set auto_brake_locos_on_load = false in RRWorld\Scripts\config.lua (and in the game copy under Mods\RRWorld\Scripts), restart, load a world: locos are not auto-braked. Set it back to true afterwards.
+58. Join as a client and load: RRWorld.log says "auto-brake locos on load: skipped (not host)", no auto_brake_locos events, brakes are unchanged. The game keeps running.

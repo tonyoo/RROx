@@ -85,6 +85,7 @@ return function(config, util, ipc)
         last_track_count = -1,
         snapshot_mode = "",
         capped = {},
+        load_token = 0,   -- increments on LoadMap and when the game mode name changes (a new world or save)
     }
 
     local function new_boot()
@@ -598,12 +599,17 @@ return function(config, util, ipc)
 
     local M = {}
 
-    function M.on_load_map()
+    local function mark_new_load(reason)
+        state.load_token = state.load_token + 1
         state.world_loaded_at = os.time()
+        util.log("new load #" .. tostring(state.load_token) .. " (" .. reason .. ") -> grace period restarted")
+    end
+
+    function M.on_load_map()
         state.last_gm_addr = nil
         state.last_gm_name = ""
         state.snapshot_mode = ""
-        util.log("LoadMap detected -> grace period restarted")
+        mark_new_load("LoadMap")
     end
 
     function M.tick(now)
@@ -623,8 +629,7 @@ return function(config, util, ipc)
             state.last_gm_addr = addr
             state.last_gm_name = gm_name
             if new_world then
-                state.world_loaded_at = now
-                util.log("new game mode: " .. gm_name)
+                mark_new_load("game mode " .. gm_name)
             end
         end
 
@@ -755,6 +760,14 @@ return function(config, util, ipc)
 
     function M.boot_id()
         return state.boot_id
+    end
+
+    function M.load_token()
+        return state.load_token
+    end
+
+    function M.is_live()
+        return state.snapshot_mode == "live"
     end
 
     return M

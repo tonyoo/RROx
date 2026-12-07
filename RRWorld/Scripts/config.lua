@@ -21,4 +21,7 @@ return {
     teleport_z_offset = 500,
     allow_cheats = false,
     allow_teleport_car = false,
+    -- Host only, once per world load, after the grace period: apply the locomotive brake
+    -- (SetBrakeValue 1.0). Tenders, freight and cabooses are left alone. Restart the game after changing this.
+    auto_brake_locos_on_load = true,
 }
