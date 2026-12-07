@@ -424,6 +424,7 @@ return function(config, util, ipc)
             { "teleport", true },
             { "save", true },
             { "rename", true },
+            { "car_brake", true },
             { "teleport_car", config.allow_teleport_car and true or false },
         })
     end

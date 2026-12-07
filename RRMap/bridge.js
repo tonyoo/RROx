@@ -106,6 +106,13 @@ module.exports = function makeBridge(BRIDGE) {
             if (!CONTROLS.has(control) || !Number.isFinite(value)) throw new Error("bad engine control");
             return { cmd: "engine_control", args: { id: hexId(args.id), control: control, value: value } };
         }
+        if (cmd === "set_car_brake") {
+            // Host only (RRWorld checks is_host). value is clamped to 0..1; scope "train" applies it to the coupled chain.
+            const value = args.value === null || args.value === undefined || args.value === "" ? NaN : Number(args.value);
+            if (!Number.isFinite(value)) throw new Error("bad brake value");
+            const scope = args.scope === "train" ? "train" : "car";
+            return { cmd: "set_car_brake", args: { id: hexId(args.id), value: Math.max(0, Math.min(1, value)), scope: scope } };
+        }
         if (cmd === "rename_frame") {
             // In-game rename (host only; RRWorld checks is_host). Same text rules as map-side names.
             const out = { id: hexId(args.id) };

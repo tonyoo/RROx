@@ -1297,6 +1297,7 @@
     }
 
     var brakeRowEl = null;  // value span of the open car/loco "Brake" row, kept live by refreshSelection
+    var brakeUi = null;     // {id, btn, train, result, busy} for the open car's brake toggle
     var suppliesEl = null;  // container of the supply bars, rebuilt by refreshSelection
 
     function fmtAmt(v) {
@@ -1553,6 +1554,7 @@
 
     function showPanel(title) {
         brakeRowEl = null;
+        brakeUi = null;
         suppliesEl = null;
         hideChooser();
         panel.hidden = false;
@@ -1708,11 +1710,86 @@
             panelBody.appendChild(suppliesEl);
             renderSupplies(item, suppliesEl);
         }
-        var note = document.createElement("p");
-        note.className = "note";
-        note.textContent = "Brake is the car's brake value (0-100%). Shown on the map only.";
-        panelBody.appendChild(note);
+        addBrakeToggle(item);
         dirty = true;
+    }
+
+    // One On/Off button for a car's brake. Off sends 0, On sends 1 (100%). The label follows the snapshot
+    // (50% or more counts as On), so it changes when the next world.json arrives, not when you click.
+    function brakeIsOn(item) {
+        return brakeFrac(item) >= 0.5;
+    }
+
+    function brakeToggleWhy() {
+        if (features().car_brake !== true) return "Restart the game onto the new RRWorld build to use car brakes.";
+        if (!canCommand()) return "Car brakes work when this process is the host in a loaded world.";
+        return "";
+    }
+
+    function paintBrakeToggle(item) {
+        if (!brakeUi || brakeUi.id !== item.id) return;
+        var on = brakeIsOn(item);
+        var why = brakeToggleWhy();
+        brakeUi.btn.textContent = brakeUi.busy ? "Sending..." : (on ? "Brake: On (click to release)" : "Brake: Off (click to apply)");
+        brakeUi.btn.setAttribute("aria-pressed", on ? "true" : "false");
+        brakeUi.btn.disabled = !!why || brakeUi.busy;
+        brakeUi.btn.title = why || (on ? "Sends set_car_brake 0 (host only)." : "Sends set_car_brake 1 = 100% (host only).");
+        if (brakeUi.train) brakeUi.train.disabled = !!why || brakeUi.busy;
+        brakeUi.why.textContent = why;
+        brakeUi.why.hidden = !why;
+    }
+
+    function addBrakeToggle(item) {
+        var wrap = document.createElement("div");
+        wrap.className = "brake-ctl";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        wrap.appendChild(btn);
+        var train = null;
+        if (item.coupled_front || item.coupled_rear) {
+            train = document.createElement("button");
+            train.type = "button";
+            train.textContent = "Release brakes on this train";
+            train.title = "Sends set_car_brake 0 for every coupled car (host only).";
+            wrap.appendChild(train);
+        }
+        var result = document.createElement("p");
+        result.className = "note small";
+        var why = document.createElement("p");
+        why.className = "note small";
+        panelBody.appendChild(wrap);
+        panelBody.appendChild(result);
+        panelBody.appendChild(why);
+        brakeUi = { id: item.id, btn: btn, train: train, result: result, why: why, busy: false };
+        function fire(value, scope) {
+            var ui = brakeUi;
+            if (!ui || ui.busy) return;
+            ui.busy = true;
+            ui.result.textContent = "";
+            paintBrakeToggle(frameById(item.id) || item);
+            var args = { id: item.id, value: value };
+            if (scope) args.scope = scope;
+            sendCommand("set_car_brake", args, {
+                timeoutMs: 5000,
+                onAck: function (ev) {
+                    ui.busy = false;
+                    ui.result.textContent = ev ? ((ev.ok ? "Done: " : "Failed: ") + (ev.msg || "")) : "No answer from the game yet. Check the game is running and you are the host.";
+                    paintBrakeToggle(frameById(item.id) || item);
+                },
+            }).then(function (reply) {
+                if (reply === null && ui.busy) { ui.busy = false; paintBrakeToggle(frameById(item.id) || item); }
+            }).catch(function () {
+                ui.busy = false;
+                ui.result.textContent = "Not sent: map server not answering.";
+                paintBrakeToggle(frameById(item.id) || item);
+            });
+        }
+        btn.addEventListener("click", function () {
+            var cur = frameById(item.id) || item;
+            fire(brakeIsOn(cur) ? 0 : 1, null);
+        });
+        if (train) train.addEventListener("click", function () { fire(0, "train"); });
+        paintBrakeToggle(item);
     }
 
     function openInfo(title, item, extra) {
@@ -1843,6 +1920,15 @@
 
     function refreshSelection() {
         if (!selection || !world || !selection.kind) return;
+        if (brakeUi && selection.kind === "car") {
+            // The toggle must follow the snapshot even while the clicked button still has focus.
+            var live = frameById(selection.id);
+            if (live) {
+                selection.brake = live.brake;
+                if (brakeRowEl) brakeRowEl.textContent = Math.round(brakeFrac(live) * 100) + "%";
+                paintBrakeToggle(live);
+            }
+        }
         if (panel.contains(document.activeElement)) return;
         var lists = {
             switch: world.switches,

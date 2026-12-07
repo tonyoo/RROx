@@ -318,6 +318,7 @@ label.color input[type="color"] {
 .bar-row.low .bar > i { background: var(--danger); }
 .bar-row.low .bar-head span:last-child { color: #ff8a64; font-weight: 600; }
 .note.small { font-size: 12px; }
+.brake-ctl { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; }
 .game-name { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
 .icon-btn { padding: 0 7px; margin-left: 8px; line-height: 1.4; }
 .icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }

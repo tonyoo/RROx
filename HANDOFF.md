@@ -5,7 +5,7 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 ## Read first
 
 - Checkout: `D:\OpenCode\RailLink`, branch `prototype`, remote `https://github.com/tonyoo/RROx.git`.
-- `prototype` tip that is pushed: `6d79196` ("Fix the world-file writer crash that stopped command acks"). `origin/prototype` matches that commit.
+- `prototype` tip that is pushed: `afcd386` (Phase 6). Later commits (car brakes) are local until Anthony asks for a push; check `git status -sb`.
 - `Archived-version` is the old Electron app and DLL injector, frozen at `1ce911bf4f81d6ff8ca8c53ed2997cd2592b014c`. Look with `git show` or `git grep`. Do not check it out for new work. Do not commit to it. Do not force-push.
 - Plan: `PLAN.txt`. Phase 0 inventory: `PHASE0.md`. Checks: `TEST_CHECKLIST.txt`.
 - Git identity: user.name `tonyoo`, email `the.madmans@gmail.com`. `gh` is HTTPS with scopes gist, read:org, repo. Commit only when Anthony asks.
@@ -55,9 +55,10 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `2c1818b` | `kill_map.bat`; `map.bat` calls it first. |
 | `bf49b8d` | Phase 4 docs: `INSTALL.md`, README, checklist 20–28, this file. |
 | `3b4ba9f` | Phase 5: localhost hub (`RRMap/hub.js`, `bridge.js`, `hubclient.js`), the status page, `server.js` hub mode with file fallback, `map.bat` / `kill_map.bat` start and stop the hub, checklist 29–33. |
-| Phase 6 commit | `PHASE6.md` (transport research and decision), the map page driven by `/api/stream` push with polling fallback and the transport badge, checklist 34–36. No Lua change. |
+| `afcd386` | Phase 6: `PHASE6.md` (transport research and decision), the map page driven by `/api/stream` push with polling fallback and the transport badge, checklist 34–36. No Lua change. Pushed. |
+| Car-brake commit | `set_car_brake` host command (`commands.lua`, `features.car_brake` in `export.lua`), allow-list in `bridge.js`, the car popup's Brake On/Off button, checklist 37–42. Lua change: needs a game restart. |
 
-Everything after `6d79196`, plus the Phase 4 docs commit (`INSTALL.md`, README, checklist 20–28, this file), is local on `prototype` and not pushed; Anthony asked for commits only. The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
+Everything up to `afcd386` is pushed to `origin/prototype`; the car-brake commit after it is local and not pushed until Anthony asks. The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
 The game copy of the Lua was hash-matched to `6d79196` after the 12:51 restart. Map files are not part of the game mod. Refreshing the browser is enough for HTML, CSS, and JS. Restart `RRMap\map.bat` only when `server.js` changed and a server is already bound to port 4732.
 
@@ -104,10 +105,11 @@ Host only. NetMode client (3) acks "not host". If `GetNetMode` fails, treat the 
 | `engine_control` | `control` is regulator, brake, reverser, whistle, or handvalve. Try `ControlsSet*Value`, then the plain `Set*`. If the call returns and the readback is more than 0.05 off, try the next setter. Whistle can fall back to `ServerSetFramecarWhistle`. | Porter regulator 0.5 stuck via `SetRegulatorValue`. `ControlsSetRegulatorValue` did not stick. The ack names the setter. |
 | `teleport` | `ServerSetNewPlayerLocation` with a Lua table `{X,Y,Z}`, then the vector alone. `FVector` is only a fallback if it is a function. Z is plus `teleport_z_offset` 500. Also accepts `{to:"frame"\|"industry", id}`. Do not call `K2_SetActorLocation`. Coordinate 0 is valid. | Ack said "teleport called, z offset 500". The conductor moved and did not land on the typed point. |
 | `rename_frame` | `{id, name?, number?}`. Strips control characters, max 40 characters each, at least one field. Builds `FText(value)` and calls `AFramecar:SetName` / `SetNumber`, then reads `FrameName` / `FrameNumber` back (mismatch is `ok: false`). Chosen over `AFrame::ServerSetName` because `AFrame` is a legacy class with no live instances; `AFramecar.FrameName` is what the save writes as `customFrameName`, and the class has `OnRep_UpdateLocoCustomization`. Client replication not yet confirmed in a multiplayer session. `features.rename` is true in builds that have it. | Not run yet (needs a game restart onto `commands.lua` 0E3BA1459F1A). Lua mock passed. |
+| `set_car_brake` | `{id, value, scope?}`. Host only. `value` clamped to 0..1 (bad or missing value acks "bad value"). Calls `AFramecar:SetBrakeValue(value)` on that car, the same setter the loco brake slider ended up using on 6 Dec (`ControlsSetBrakeValue` is the fallback), then reads `MyBrake.BrakeValue` (or `BrakeInput`) back; more than 0.05 off is `ok: false`. The ack also says how many of the other coupled cars (walked through `CoupledCarFront` / `CoupledCarRear`, max 120, cycle-safe) changed by themselves: "0 of 2" means per-car, "2 of 2" means the game spreads it over the train. `scope: "train"` sets the value on every car in the chain, one call each. No raycast RPC, no `ServerToggleTrainBrake` / `ServerSetTrainBrake` (a bool and a player, no analog value). `features.car_brake` is true in builds that have it. | Not run yet (needs a game restart onto `commands.lua` 2398048F925A). Lua mock passed. |
 | crane, chute, cheat_money, cheat_xp, teleport_car | Always "not available". | |
 | anything else | `ok: false`, "unknown command". | |
 
-Map server and hub allow-list is only `ping`, `switch`, `engine_control`, `teleport`, and `rename_frame` (`ping` added in Phase 5 for the status page's "Ping the game"). Anything else is HTTP 400 "command not available". Ids are stripped to hex and uppercased. The mod also uppercases before compare.
+Map server and hub allow-list is only `ping`, `switch`, `engine_control`, `teleport`, `rename_frame`, and `set_car_brake` (`ping` added in Phase 5 for the status page's "Ping the game"). Anything else is HTTP 400 "command not available". Ids are stripped to hex and uppercased. The mod also uppercases before compare.
 
 Engine readback fields: regulator `MyRegulator.OpenPercentage` or `ThrottleInput`; brake `MyBrake.BrakeValue` or `BrakeInput`; reverser `MyReverser.ForwardValue` or `DirectionValue` or `ReverserInput`; whistle `Mywhistle.WhistleOpenFactor`; handvalve `Myhandvalvecompressor.OpenPercentage`. If the call works and the value stays, `ok` is false ("called X, value stayed N"). If there is no readback, `ok` is true ("called X, no readback").
 
@@ -124,6 +126,7 @@ Lua JSON is hand-rolled in `RRWorld\Scripts`. Ordered objects use `util.omap`. A
 - Polls: world 1 s, tracks 5 s (replace only when `seq` changes), events 400 ms. The page remembers a pending command for 4 seconds and matches the ack on id plus `boot_id`.
 - Clicks, when teleport is off, hit in this order: switch (14 px), loco frames (14 px), players (14 px), industries (12 px), facilities (12 px). Turntables are drawn and are not clickable.
 - Switch button sends `(state + 1) % (max_state + 1)`.
+- Car brake (car popup, not locos): one button, Off sends 0, On sends 1; label from the snapshot (`brake >= 0.5` is On), disabled while a command is in flight, `canCommand()` is false, or `features.car_brake` is not true. `refreshSelection` repaints the button even while it has focus (the rest of the panel is left alone while focused). A car with `coupled_front` or `coupled_rear` also gets "Release brakes on this train" (`scope: "train"`, value 0).
 - Loco sliders: regulator 0–1, brake 0–1, reverser -1–1, whistle 0–1, step 0.05, send on release. Handvalve is not a slider. The panel is not rebuilt while focus is inside it, so a poll does not wipe a slider drag.
 - Teleport mode sends the click's world X and Y and the first player's current Z. The game then adds 500. The hint says that. There is no save button.
 - Industry and facility popups say crane and chute controls are not available. They do not write the inbox.
@@ -167,6 +170,14 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 - The page: `map.js` opens `EventSource("/api/stream")`; `world` / `tracks` / `events` notices trigger the same fetches as before (one in flight, a second notice during a fetch queues one re-fetch). While the stream is healthy (a `status` notice every 2 s), the 1 s world poll runs every 5 s and the 0.4 s events poll every 4 s as a safety net; after 5 s without a notice the page polls at the old rates. The single synchronous `draw()` and the keep-last-good rules are unchanged. Badge `#transport`: "live · hub", "live · files", "polling".
 - Off switch: none needed for the game (nothing changed there). For the page, a browser without `EventSource` or a dead stream simply polls. `{"ipc": "files"}` in `RRMap\rrmap.json` drops the hub but keeps the server's own watch-and-push.
 
+## Car brakes
+
+- Dump facts (`phase0/raw/arr.hpp`, `UE4SS_ObjectDump.txt`): `AFramecar` has `MyBrake` / `MyBrake2` / `MyBrake3` (`AAirBrake`, property `BrakeValue`, `OnRep_UpdateState`, no server function of its own), `BrakeInput`, `PrevBrakeValue`, and the functions `SetBrakeValue(float)`, `ControlsSetBrakeValue(float)`, `SetBrakesTrain(float)`, `SyncFramecarBrakes(float)`, `SyncBrakeWithDelay(float, float)`, `ApplyControlBrake`, `ApplyBrakesTrain`. `ASCharacter` has `ServerToggleTrainBrake(char)` and `ServerSetTrainBrake(frame, bool)`. There is no handbrake property on cars; `MyBrake` is the brake wheel/lever value the export already reads.
+- Chosen: `SetBrakeValue` per car, because it is the call the loco brake command already proved on 6 Dec (every `engine_control` brake ack says "called SetBrakeValue"), it takes an analog value, and it needs no player. `SetBrakesTrain` / `SyncFramecarBrakes` are the train-wide ones and are not used, so one car is one car unless the game itself spreads it.
+- Per-car or per-train is not proven yet. The 6 Dec snapshots show neighbouring cars with different brake values at rest (1, 0, 0, 0, ...), which fits per car. The first live `set_car_brake` ack settles it ("N of M coupled cars also changed"); note the answer here.
+- Replication to clients is not confirmed (no multiplayer test). `BrakeValue` on `AAirBrake` has an `OnRep`, so a host-side change should replicate.
+- Backups: `RRMap\bak-carbrake` (bridge.js, map.js, map.css, docs) and `RRWorld\bak-carbrake` (commands.lua, export.lua). Installed Lua matches the repo (hash-checked) while the game was running; hot reload is off, so it only takes effect after a game restart.
+
 ## Lua layout
 
 `RRWorld\Scripts\`: `config.lua`, `util.lua`, `ipc.lua`, `export.lua`, `commands.lua`, `main.lua`. Loaded from `Scripts\main.lua`. The live tick is 100 ms. World export is every 10 polls, or immediately after a command. Tracks every 15 s. Log line for a good boot: `ready: phase 2 commands`.
@@ -179,7 +190,7 @@ Phase 0, 1, and 2 source are committed and the 12:51 boot proved switch, regulat
 
 A later boot at 13:12 loaded Aurora Falls and exported through seq 103 at 13:14:03. The log then went quiet while `arr` was still running. Do not treat that as the current boot. Read `world.json` `boot_id`, `seq`, and `t` before believing any id or any "the exporter is dead" note.
 
-Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) is done (2026-12-06, see "Hub (Phase 5)"); checklist items 29–33 are not signed off. Phase 6 is done as push from the map server and hub (`PHASE6.md`; no in-game socket, no Lua change); checklist items 34–36 are not signed off. All planned phases are now built. Multiplayer web sharing and gamepad stay out.
+Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) is done (2026-12-06, see "Hub (Phase 5)"); checklist items 29–33 are not signed off. Car brakes are built and installed (2026-12-06 evening) but not yet run in the game; checklist 37–42 are open. Phase 6 is done as push from the map server and hub (`PHASE6.md`; no in-game socket, no Lua change); checklist items 34–36 are not signed off. All planned phases are now built. Multiplayer web sharing and gamepad stay out.
 
 ## If something breaks
 

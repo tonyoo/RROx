@@ -302,6 +302,117 @@ return function(config, util, ipc, export)
         return true, "renamed " .. table.concat(done, "; ")
     end
 
+    -- set_car_brake: host only (run() checks is_host first). Sets one car's brake (value 0..1) through the
+    -- same AFramecar:SetBrakeValue the loco brake slider uses (ControlsSetBrakeValue as the fallback), a
+    -- property the host replicates to clients (MyBrake.BrakeValue has OnRep_UpdateState). It does not use
+    -- the 2023 raycast RPCs, ServerToggleTrainBrake or AutoSaveGame. scope "train" applies the value to
+    -- every car on the coupled chain (one call per car, no train-wide setter). The ack reports the readback
+    -- and how many OTHER coupled cars changed on their own, which tells per-car from per-train behaviour.
+    local BRAKE_SETTERS = { "SetBrakeValue", "ControlsSetBrakeValue" }
+    local CHAIN_MAX = 120
+
+    -- The car plus every car reachable through CoupledCarFront / CoupledCarRear, nearest first, capped.
+    local function coupled_chain(car)
+        local list = { car }
+        local seen = {}
+        local own = util.id_of(car)
+        if own then seen[own] = true end
+        local frontier = { car }
+        local guard = 0
+        while #frontier > 0 and #list < CHAIN_MAX and guard < CHAIN_MAX * 2 do
+            guard = guard + 1
+            local cur = table.remove(frontier, 1)
+            for _, prop in ipairs({ "CoupledCarFront", "CoupledCarRear" }) do
+                local other = util.child(cur, prop)
+                local oid = other and util.id_of(other)
+                if oid and not seen[oid] and #list < CHAIN_MAX then
+                    seen[oid] = true
+                    list[#list + 1] = other
+                    frontier[#frontier + 1] = other
+                end
+            end
+        end
+        return list
+    end
+
+    local function set_one_brake(car, value)
+        local last_err = nil
+        local used = nil
+        for _, method in ipairs(BRAKE_SETTERS) do
+            local ok, err = pcall(function() car[method](car, value) end)
+            if ok then
+                used = method
+                local got = read_control(car, "brake")
+                if got == nil or near(got, value) then return true, method, got end
+            elseif last_err == nil then
+                last_err = method .. ": " .. tostring(err)
+            end
+        end
+        if used then return false, used, read_control(car, "brake") end
+        return false, nil, nil, tostring(last_err or "no setter")
+    end
+
+    local function fmt(v)
+        if type(v) ~= "number" then return "?" end
+        return string.format("%.2f", v)
+    end
+
+    local function do_car_brake(args)
+        local value = tonumber(args.value)
+        if value == nil or value ~= value then return false, "bad value" end
+        if value < 0 then value = 0 elseif value > 1 then value = 1 end
+        local car = find_id(FRAME_CLASSES, args.id)
+        if not car then return false, "frame not found" end
+        local train = tostring(args.scope or "car") == "train"
+        local chain = coupled_chain(car)
+        local before = {}
+        for i = 1, #chain do before[i] = read_control(chain[i], "brake") end
+        local targets = train and chain or { car }
+        local done, failed = 0, 0
+        local first_msg = nil
+        local method_used = nil
+        for i = 1, #targets do
+            local ok, method, got, err = set_one_brake(targets[i], value)
+            if ok then
+                done = done + 1
+                method_used = method_used or method
+            else
+                failed = failed + 1
+                if not first_msg then
+                    if method then
+                        first_msg = "called " .. method .. ", brake stayed " .. fmt(got)
+                    else
+                        first_msg = tostring(err or "no setter")
+                    end
+                end
+            end
+        end
+        if failed > 0 then
+            if train then
+                return false, string.format("train brake %s: %d of %d cars set, %s", fmt(value), done, #targets, first_msg or "failed")
+            end
+            return false, first_msg or "failed"
+        end
+        local got = read_control(car, "brake")
+        if train then
+            return true, string.format("train brake %s: %d car%s set via %s", fmt(value), done, done == 1 and "" or "s", tostring(method_used))
+        end
+        local followed, others = 0, 0
+        for i = 2, #chain do
+            others = others + 1
+            local after = read_control(chain[i], "brake")
+            if type(after) == "number" and type(before[i]) == "number" and math.abs(after - before[i]) > 0.05 then
+                followed = followed + 1
+            end
+        end
+        local note = ""
+        if others > 0 then
+            note = string.format("; %d of %d coupled cars also changed", followed, others)
+        end
+        local read = got == nil and "no readback" or ("readback " .. fmt(got))
+        return true, string.format("car brake %s via %s, %s%s", fmt(value), tostring(method_used), read, note)
+    end
+
     local function run(cmd, args, gm)
         if BLOCKED[cmd] then return false, "not available" end
         if cmd == "ping" then
@@ -315,6 +426,7 @@ return function(config, util, ipc, export)
         if cmd == "engine_control" then return do_engine(args) end
         if cmd == "teleport" then return do_teleport(args) end
         if cmd == "rename_frame" then return do_rename(args) end
+        if cmd == "set_car_brake" then return do_car_brake(args) end
         return false, "unknown command"
     end
 

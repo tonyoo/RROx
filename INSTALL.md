@@ -58,6 +58,7 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 - Click a switch to see its routes and flip it (host only). If a click lands on several things, a **Choose** list opens.
 - Click a loco for its controls (regulator, brake, reverser, whistle; host only) and its **Supplies**: sand, boiler water, firebox fuel (coal or firewood), tender water and tender fuel, each as `amount / max (percent)`. A bar turns red under 15%. A dash means the export has no value yet (supplies need the game restarted onto the current RRWorld build). Amounts are in game units.
 - Click a car for its brake and freight. A tender car also shows its own water and fuel.
+- **Car brakes (host only):** the car popup has one button, **Brake: Off (click to apply)** / **Brake: On (click to release)**. Off sends 0, On sends 100%. The label comes from the latest snapshot (50% or more counts as On), so it changes about a second after the game acts, not when you click; the result ("Done: ..." or "Failed: ...") shows under the button. A car with coupled cars also gets **Release brakes on this train**, which sets 0 on every coupled car. The button is greyed out when you are not the host of a loaded world, or when the game is still on an RRWorld build without car brakes (restart the game onto it). The brake tint on the map follows the next snapshot.
 - With Teleport on, a click moves you to that spot (host only). The game adds 500 to the height.
 
 ### Names
