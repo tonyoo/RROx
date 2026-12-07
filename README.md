@@ -1,29 +1,93 @@
 # RailLink
 
-Live map and controls for Railroads Online, built on the UE4SS already attached to the game.
+RailLink is a live map and remote control for **Railroads Online**. It is a rebuild of [RROx](https://github.com/tom-90/RROx) on top of [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS): instead of injecting its own DLL, it runs as a small UE4SS Lua mod inside the game and shows everything in your web browser.
 
-This replaces the old RROx injector. The old Electron app, DLL, and plugins stay on the `Archived-version` branch for reference. New work happens on `prototype`.
+It is an unofficial fan project and is not affiliated with the developers of Railroads Online.
 
-## Status
+## What it does
 
-Phase 4 (docs and hardening), Phase 5 (localhost hub and status page) and Phase 6 (live push to the page; see `PHASE6.md`) are done. **Install, everyday use, turning RRWorld or RRAutoSave on and off, the map settings, renaming and troubleshooting are in `INSTALL.md`.** Restart the game every 1-2 hours, and save by hand while RRAutoSave is off.
+**Live map**
+- Your world drawn live in the browser: track (coloured by type: plain track, trestles, bridges, walls, ballast, bumpers), switches, locomotives, cars, players and industries.
+- The old RROx backgrounds and tiles for Pine Valley and Lake Valley. A developer checkout can also show the game's own map image for each level (Aurora Falls, Mesa Plains, Pine Valley, Lake Valley); those tiles are made from the game's files, so the installer and portable zip do not include them and other levels show a plain background.
+- Layers to show or hide each kind of thing; cars coloured by type and filled by how loaded they are, with cargo icons up close.
 
-The map is `RRMap`. Run `RRMap\map.bat`. It serves http://127.0.0.1:4732/ and reads `%APPDATA%\RROxBridge`. A snapshot older than 8 seconds shows "Waiting for world.json". Ground Auto draws the game's own map image for the loaded level (Aurora Falls, Mesa Plains, Pine Valley, Lake Valley). The old Pine Valley and Lake Valley tiles are manual Ground options. Switch, locomotive, car brake (On/Off button), teleport and in-game rename clicks append inbox lines (host only). `map.bat` also starts the hub (`RRMap\hub.js`, 127.0.0.1:4733); the map uses it when it runs and the files when it does not. **Status** in the top bar (or `/hub.html`) shows the connection, the exporter, the RRWorld log, events and tools. `RRMap\kill_map.bat` stops the map server and the hub; `map.bat` calls it first, so running `map.bat` again restarts both. Crane and chute popups do not send commands. Closing the page leaves the game alone. Checks are in `TEST_CHECKLIST.txt`.
+**Lists and follow**
+- Lists of locos, tenders, freight cars, players and industries with search. **Locate** jumps to an item and opens it; **Follow** keeps a player, loco or car centred.
+- A coupling bar that shows the whole train of the selected car or loco.
 
-## Layout
+**Locomotives, switches and supplies**
+- Loco controls: regulator, brake, reverser and whistle, plus the generator and compressor hand valves where a loco has them.
+- Flip switches from the map and see which way each one is set.
+- Supplies at a glance: sand, boiler water, firebox fuel, tender water and fuel, cargo amounts, and what each industry, water tower, sand house, coal tower and firewood rack holds.
 
-| Path | What it is |
-|---|---|
-| `D:\OpenCode\RailLink` | This checkout. Branch `prototype`. |
-| `INSTALL.md` | Install, use, on/off switches, troubleshooting. |
-| `HANDOFF.md` | Notes for the next session. Read this before editing. |
-| `PLAN.txt` | The build plan (6 Dec 2026). |
-| `PHASE0.md` | Class inventory and the go / no-go. |
-| `PHASE6.md` | Why there is no in-game socket, and how updates are pushed instead. |
-| `RRWorld` | World exporter and host commands. |
-| `RRMap` | Local map and hub. `map.bat` serves the map on 127.0.0.1:4732 and starts the hub on 4733; `kill_map.bat` stops both. |
-| `schemas/world.example.json` | Shape of `world.json`. |
-| `TEST_CHECKLIST.txt` | What to check after a restart. |
-| `Archived-version` | Local git branch. Look here. Do not commit to it. |
+**Cars and trains**
+- Car brakes: apply or release a car's brake, or release the brakes on a whole train.
+- **Brakes on load:** every locomotive gets its brake applied once a world has loaded (can be turned off).
+- **Uncouple** the front or rear of a car from the map.
+- **Train tonnage:** car count, loco count and total weight of a coupled train in metric tonnes, split into empty and cargo weight when the game reports both.
+- **Stuck-car rescue** (off by default): uncouple a car, then put it back on the nearest track, on the first track, or delete and respawn it.
 
-Game install: `E:\SteamLibrary\steamapps\common\Railroads Online`. UE4SS v4.0.0 stays as it is. RRWorld is the only added mod. RRAutoSave is turned off in `mods.txt` (`RRAutoSave : 0`) since 6 Dec 2026; `INSTALL.md` says how to turn it back on.
+**Names and more**
+- Give cars and locos your own names on the map, or rename them in the game.
+- Teleport to a spot on the map.
+- A status page that shows the connection to the game and recent events.
+
+## How it works
+
+RailLink has two parts:
+
+1. **RRWorld**, a UE4SS Lua mod that runs inside the game. It writes a snapshot of the world about once a second and carries out the commands you send from the map.
+2. **The RailLink map program** (`RailLink.exe`), a small local web server. It reads those snapshots and serves the map at **http://127.0.0.1:4732/**. It only listens on your own PC (127.0.0.1); nothing is shared on your network or the internet.
+
+The map never starts or stops the game.
+
+## Requirements
+
+- Windows 10 or 11.
+- Railroads Online (Steam).
+- UE4SS v4.0.0. The installer adds it if your game does not have UE4SS yet.
+- A web browser.
+- To use the controls you must be the **host** of the world. Clients can view the map.
+
+## Install
+
+Download **RailLink-Setup** from the [Releases](https://github.com/tonyoo/RROx/releases) page and run it. It finds your Railroads Online folder through Steam (or lets you browse to it), then installs:
+
+- the RailLink map program, with Start Menu and desktop shortcuts and an uninstaller;
+- the RRWorld mod, and the `RRWorld : 1` line in `mods.txt`;
+- UE4SS v4.0.0, only if the game does not have it yet. An existing UE4SS, its settings and your other mods are left alone.
+
+A portable zip is also on the Releases page. Manual install steps, settings and troubleshooting are in [INSTALL.md](INSTALL.md).
+
+The installer and `RailLink.exe` are not code-signed, so Windows SmartScreen may warn the first time you run them ("More info", then "Run anyway").
+
+## Using it
+
+1. Start Railroads Online and load a world as host.
+2. Start **RailLink Map** from the Start Menu or desktop. Your browser opens the map. After about 20 seconds the world appears.
+3. Click a loco, car, switch or industry to see it and use its controls. Use **Lists**, **Follow**, **Layers** and **Settings** in the top bar.
+4. Close the RailLink window, or use **Stop RailLink Map**, to stop it.
+
+Settings for the mod are in `ue4ss\Mods\RRWorld\Scripts\config.lua` in the game folder. Restart the game after changing them.
+
+## Safety notes
+
+- Controls only work for the host, and every command runs in the game on the host's machine.
+- **Back up your saves** (`%LOCALAPPDATA%\arr\Saved\SaveGames`) before you install, and before you try the stuck-car rescue.
+- The stuck-car rescue is **off by default**. Turn it on with `allow_rescue_car = true` in `config.lua`. Its "delete and respawn" mode deletes the car first; if the respawn fails, the car is gone until you load a backup. Try it on a spare car first.
+- Not yet verified in a live game: in-game rename, car brakes, the generator and compressor valves, brakes on load, uncouple, train tonnage and the stuck-car rescue. They pass automated tests but may not behave as described until they have been checked in the game. See [TEST_CHECKLIST.txt](TEST_CHECKLIST.txt).
+- Restart the game every one to two hours in long sessions; UE4SS Lua mods slowly build up memory use.
+
+## Credits and licenses
+
+- [RROx](https://github.com/tom-90/RROx) by tom-90 and contributors, the original Railroads Online companion that RailLink rebuilds. This repository is a fork of RROx, which is licensed under GPL-3.0. The map tiles, backgrounds and icons RailLink uses come from RROx. The original RROx app stays on the `Archived-version` branch.
+- [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) (RE-UE4SS), MIT license. The installer bundles the unmodified v4.0.0 release.
+- `RailLink.exe` is built with [Node.js](https://nodejs.org) (MIT) as a single executable.
+- License texts ship in the `LICENSES` folder of the installed program and the portable zip.
+
+## More
+
+- [INSTALL.md](INSTALL.md): manual install, every setting, turning things on and off, troubleshooting.
+- [TEST_CHECKLIST.txt](TEST_CHECKLIST.txt): what to check after an update.
+- [HANDOFF.md](HANDOFF.md): developer notes (how the mod and map work inside, commands, history).
+- [release/README.md](release/README.md): how the installer and `RailLink.exe` are built.
