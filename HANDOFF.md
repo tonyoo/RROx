@@ -63,6 +63,7 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `6ab5e7a` | XZX-22 item 7: old RROx community backgrounds in `RRMap/public/bg` (bg1-5, bg8-10, 10.9 MB) and the inverted hi-res tile choices; `server.js` serves `.jpg`. |
 | `06d30a4` | XZX-23 items 8-10: storage cargo/max, facility stores, `freight_max`, generator/compressor valves (`export.lua`, `commands.lua`, `bridge.js`, `map.js`). Lua change: needs a game restart. |
 | `f252b1d` | XZX-25: `auto_brake_locos_on_load` (config, default true). After grace, host only, once per world load (`export.load_token`, incremented on LoadMap and when the game mode name changes): `SetBrakeValue(1.0)` on each `bIsLoco` frame, pcall/readback, one events.jsonl ack per loco plus a summary. Retries 50 ticks if no cars yet. Tenders/freight/caboose untouched. Lua change: needs a game restart. |
+| `9be917b` | XZX-24: stuck-car rescue (`rescue_car`: rerail_nearest, rerail_first, respawn; uncouples first; optional save to RRLink1). Off by default (`allow_rescue_car`). Map popup with mode choice and confirm, `bridge.js` allow-list, checklist 59-64. Lua change: needs a game restart. |
 
 Everything in this table is pushed to `origin/prototype`. Standing rule from Anthony: push `prototype` right after every commit (plain `git push origin prototype`, never force, never touch `Archived-version`). The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
