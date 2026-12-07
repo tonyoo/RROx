@@ -25,6 +25,7 @@
   </label>
   <button id="zoom-out" type="button" title="Zoom out">−</button>
   <button id="zoom-in" type="button" title="Zoom in">+</button>
+  <button id="layers-open" type="button" aria-pressed="false" aria-controls="layers" title="Show or hide map layers; track and car legend">Layers</button>
   <button id="lists-open" type="button" aria-pressed="false" aria-controls="lists" title="Lists of locos, cars, players and industries">Lists</button>
   <button id="follow" type="button" aria-pressed="true">Follow</button>
   <button id="teleport" type="button" aria-pressed="false">Teleport</button>
@@ -55,6 +56,13 @@
   <div id="list-body"></div>
 </aside>
 <div id="consist" hidden></div>
+<aside id="layers" hidden>
+  <div class="sheet-head">
+    <h2>Layers</h2>
+    <button id="layers-close" type="button">Close</button>
+  </div>
+  <div id="layers-body"></div>
+</aside>
 <aside id="settings" hidden>
   <div class="sheet-head">
     <h2>Settings</h2>

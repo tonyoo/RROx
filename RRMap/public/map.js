@@ -332,7 +332,7 @@
         if (/waterwell/.test(t)) return "water_well";
         if (/watertower|water_tower/.test(t)) return "water_tower";
         if (/sandhouse/.test(t)) return "sand_house";
-        if (/firewood/.test(t)) return "firewood";
+        if (/firewood|woodrick/.test(t)) return "firewood";
         var kind = String(item.kind || "").toLowerCase();
         if (kind === "water") return "water_tower";
         if (kind === "sand") return "sand_house";
@@ -462,6 +462,316 @@
         var max = Number(f.freight_max);
         if (!(isFinite(max) && max > 0)) return "loaded";
         return lf >= 0.999 ? "full" : "partial";
+    }
+
+    // ---- Layers, track types, car colours (XZX-22 items 4-6) -----------------------------------
+    // Saved in localStorage "raillink-layers" as { layers: { key: false }, tracks: { key: false } }; missing = shown.
+    var LAYERS = [
+        { key: "industries", label: "Industries" },
+        { key: "facilities", label: "Water, sand, coal, firewood" },
+        { key: "switches", label: "Switches" },
+        { key: "turntables", label: "Turntables" },
+        { key: "locos", label: "Locomotives" },
+        { key: "cars", label: "Cars" },
+        { key: "players", label: "Players" }
+    ];
+    // Spline classes seen in world_tracks.json: type Bridge = trestle_wood_01 / trestle_steel_01 / bridge_truss,
+    // type Ballast = ballast_h05 / h10 (bank, no rails), class wall_01 (rails on a wall), type Bumper = bumper_V2.
+    // Colours follow the old RROx spline colours (wooden bridge orange, iron bridge light blue, bank khaki,
+    // wall grey, bumper red); the truss bridge gets a deeper blue so it differs from a steel trestle.
+    var TRACK_TYPES = [
+        { key: "track", label: "Track", color: null, rails: true },
+        { key: "wood_trestle", label: "Wooden trestle", color: "#ffa500", rails: true },
+        { key: "steel_trestle", label: "Steel trestle", color: "#add8e6", rails: true },
+        { key: "truss_bridge", label: "Steel truss bridge", color: "#4f8fe0", rails: true },
+        { key: "wall", label: "Wall", color: "#a9a9a9", rails: true },
+        { key: "ballast", label: "Ballast bank (no rails)", color: "#bdb76b", rails: false },
+        { key: "bumper", label: "Bumper (track end)", color: "#e6020e", rails: true },
+        { key: "tunnel", label: "Tunnel", color: "#9b7bd1", rails: true }
+    ];
+    var TRACK_TYPE = {};
+    TRACK_TYPES.forEach(function (t) { TRACK_TYPE[t.key] = t; });
+    var layerState = { layers: {}, tracks: {}, open: false };
+    try {
+        var savedLayers = JSON.parse(localStorage.getItem("raillink-layers") || "{}");
+        if (savedLayers && typeof savedLayers === "object") {
+            if (savedLayers.layers && typeof savedLayers.layers === "object") layerState.layers = savedLayers.layers;
+            if (savedLayers.tracks && typeof savedLayers.tracks === "object") layerState.tracks = savedLayers.tracks;
+            layerState.open = savedLayers.open === true;
+        }
+    } catch (e) {}
+    function saveLayers() {
+        try { localStorage.setItem("raillink-layers", JSON.stringify(layerState)); } catch (e) {}
+    }
+    function layerOn(key) { return layerState.layers[key] !== false; }
+    function trackOn(key) { return layerState.tracks[key] !== false; }
+    var carStyle = "type";
+    try { carStyle = localStorage.getItem("raillink-carstyle") === "icon" ? "icon" : "type"; } catch (e) {}
+
+    var FUEL_KEYS = { water_tower: 1, water_well: 1, sand_house: 1, coal_tower: 1, firewood: 1 };
+    // Industries that are really fuel/water stops follow the "facilities" layer.
+    function industryLayer(item) {
+        return FUEL_KEYS[markerKey(item)] ? "facilities" : "industries";
+    }
+
+    function trackCat(t) {
+        var cls = String(t["class"] || "").toLowerCase();
+        var ty = String(t.type || "");
+        if (ty === "Bumper" || cls.indexOf("bumper") >= 0) return "bumper";
+        if (ty === "Ballast" || /splinetrack_ballast/.test(cls)) return "ballast";
+        if (ty === "Tunnel") return "tunnel";
+        if (cls.indexOf("wall") >= 0) return "wall";
+        if (ty === "Bridge" || /trestle|bridge/.test(cls)) {
+            if (/truss/.test(cls)) return "truss_bridge";
+            if (/steel|iron/.test(cls)) return "steel_trestle";
+            return "wood_trestle";
+        }
+        return "track";
+    }
+    var trackCountCache = { src: null, counts: {} };
+    function trackCounts() {
+        var list = tracks && tracks.tracks;
+        if (!list) return {};
+        if (trackCountCache.src === list) return trackCountCache.counts;
+        var counts = {};
+        list.forEach(function (t) { if (t) { var c = trackCat(t); counts[c] = (counts[c] || 0) + 1; } });
+        trackCountCache = { src: list, counts: counts };
+        return counts;
+    }
+    function trackColor(key) {
+        var t = TRACK_TYPE[key];
+        return t && t.color ? t.color : colors.tracks;
+    }
+
+    // Product icons for cargo (old RROx images), loaded on first use.
+    var productImgs = {};
+    function productImage(freight) {
+        var info = FREIGHT_INFO[freight];
+        if (!info || !info[1]) return null;
+        var rec = productImgs[info[1]];
+        if (!rec) {
+            rec = productImgs[info[1]] = { img: new Image(), state: "loading" };
+            rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
+            rec.img.onerror = function () { rec.state = "missing"; };
+            try { rec.img.src = "/icons/products/" + info[1] + ".png"; } catch (e) { rec.state = "missing"; }
+        }
+        return rec.state === "ok" && rec.img.naturalWidth > 0 ? rec.img : null;
+    }
+    function cargoIconEl(freight) {
+        var info = FREIGHT_INFO[freight];
+        if (info && info[1]) {
+            var im = document.createElement("img");
+            im.className = "cargo-icon";
+            im.src = "/icons/products/" + info[1] + ".png";
+            im.alt = "";
+            return im;
+        }
+        var b = document.createElement("span");
+        b.className = "cargo-icon letter";
+        b.textContent = freight ? String(freightLabel(freight)).charAt(0) : "?";
+        return b;
+    }
+
+    function roundRectPath(x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.arcTo(x + w, y, x + w, y + r, r);
+        ctx.lineTo(x + w, y + h - r);
+        ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+        ctx.lineTo(x + r, y + h);
+        ctx.arcTo(x, y + h, x, y + h - r, r);
+        ctx.lineTo(x, y + r);
+        ctx.arcTo(x, y, x + r, y, r);
+        ctx.closePath();
+    }
+    // A car as a body along its heading: outline in the type colour, filled from one end in proportion to
+    // the load (empty = outline only, full = solid). Cars without freight (tenders, cabooses) are solid.
+    // The brake shows as a red halo plus a red outline drawn last, so it reads over any type colour.
+    function drawCarBody(item, p, bt) {
+        var ppc = P.pxPerCm(view.zoom);
+        var len = Math.max(10, Math.min(30, 1000 * ppc));
+        var wid = Math.max(5, Math.round(len * 0.4));
+        var yaw = Number(item.yaw);
+        var rot = isFinite(yaw) ? Math.atan2(-Math.sin(yaw * Math.PI / 180), -Math.cos(yaw * Math.PI / 180)) : 0;
+        var color = carBaseColor(item);
+        var lf = carLoadFrac(item);
+        if (bt) brakeHalo(p.sx, p.sy, len / 2 + 3, bt);
+        ctx.save();
+        ctx.translate(p.sx, p.sy);
+        ctx.rotate(rot);
+        roundRectPath(-len / 2, -wid / 2, len, wid, Math.min(3, wid / 2));
+        ctx.fillStyle = "rgba(18, 22, 20, 0.9)";
+        ctx.fill();
+        if (lf == null || lf > 0) {
+            ctx.save();
+            ctx.clip();
+            ctx.fillStyle = color;
+            var fw = lf == null ? len : Math.max(2, len * lf);
+            ctx.fillRect(-len / 2, -wid / 2, fw, wid);
+            ctx.restore();
+            roundRectPath(-len / 2, -wid / 2, len, wid, Math.min(3, wid / 2));
+        }
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+        if (bt) {
+            ctx.lineWidth = 1.4 + 1.6 * bt;
+            ctx.strokeStyle = "rgba(" + BRAKE_RGB.join(",") + "," + Math.min(1, 0.35 + 0.65 * bt).toFixed(3) + ")";
+            ctx.stroke();
+        }
+        ctx.restore();
+        if (lf != null && lf > 0 && len >= 16) {
+            var img = productImage(item.freight_type);
+            if (img) {
+                // a light badge just above the car (the icons are black line art)
+                var s = Math.min(16, len * 0.55);
+                var bx = p.sx - s / 2, by = p.sy - wid / 2 - s - 3;
+                ctx.save();
+                ctx.shadowColor = "rgba(0,0,0,0.6)";
+                ctx.shadowBlur = 2;
+                roundRectPath(bx - 1, by - 1, s + 2, s + 2, 3);
+                ctx.fillStyle = "rgba(243, 239, 228, 0.92)";
+                ctx.fill();
+                ctx.restore();
+                ctx.drawImage(img, bx, by, s, s);
+            }
+        }
+    }
+
+    // ---- Layers panel (toggles + legend) ---------------------------------------------------------
+    var layersEl = document.getElementById("layers");
+    var lastTypeSig = "";
+    var layersBtn = document.getElementById("layers-open");
+    var layersBody = document.getElementById("layers-body");
+    function checkRow(parent, label, on, onChange, swatch, count) {
+        var row = document.createElement("label");
+        row.className = "lyr";
+        var box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = on;
+        box.addEventListener("change", function () { onChange(!!box.checked); });
+        row.appendChild(box);
+        if (swatch) row.appendChild(swatch);
+        var t = document.createElement("span");
+        t.textContent = label;
+        row.appendChild(t);
+        if (count != null) {
+            var c = document.createElement("small");
+            c.textContent = String(count);
+            row.appendChild(c);
+        }
+        parent.appendChild(row);
+        return box;
+    }
+    function lineSwatch(key) {
+        var t = TRACK_TYPE[key];
+        var i = document.createElement("i");
+        i.className = "lsw " + key;
+        var c = trackColor(key);
+        if (key === "track") i.style.background = "linear-gradient(transparent 42%, " + c + " 42%, " + c + " 58%, transparent 58%)";
+        else if (key === "ballast" || key === "wall") i.style.background = "linear-gradient(transparent 15%, " + colorWithAlpha(c, key === "ballast" ? 0.55 : 0.7) + " 15%, " + colorWithAlpha(c, key === "ballast" ? 0.55 : 0.7) + " 85%, transparent 85%)";
+        else if (key === "bumper") i.style.background = "linear-gradient(90deg, transparent 70%, " + c + " 70%, " + c + " 84%, transparent 84%), linear-gradient(transparent 40%, " + c + " 40%, " + c + " 60%, transparent 60%)";
+        else i.style.background = "linear-gradient(transparent 25%, " + c + " 25%, " + c + " 75%, transparent 75%)";
+        if (key === "wall") i.style.backgroundImage = "linear-gradient(transparent 44%, " + colors.tracks + " 44%, " + colors.tracks + " 56%, transparent 56%), linear-gradient(transparent 15%, " + colorWithAlpha(c, 0.7) + " 15%, " + colorWithAlpha(c, 0.7) + " 85%, transparent 85%)";
+        return i;
+    }
+    function carSwatch(color, frac, braked) {
+        var i = document.createElement("i");
+        i.className = "csw";
+        i.style.borderColor = braked ? "rgb(" + BRAKE_RGB.join(",") + ")" : color;
+        if (frac > 0) i.style.background = "linear-gradient(90deg, " + color + " " + Math.round(frac * 100) + "%, #121614 " + Math.round(frac * 100) + "%)";
+        if (braked) i.style.boxShadow = "0 0 0 3px rgba(" + BRAKE_RGB.join(",") + ",0.35)";
+        return i;
+    }
+    function renderLayers() {
+        if (!layersEl || layersEl.hidden || !layersBody) return;
+        layersBody.textContent = "";
+        var h = document.createElement("h3");
+        h.textContent = "Show";
+        layersBody.appendChild(h);
+        LAYERS.forEach(function (l) {
+            checkRow(layersBody, l.label, layerOn(l.key), function (on) {
+                layerState.layers[l.key] = on;
+                saveLayers();
+                dirty = true;
+                draw();
+            });
+        });
+        var h2 = document.createElement("h3");
+        h2.textContent = "Track types";
+        layersBody.appendChild(h2);
+        var counts = trackCounts();
+        var any = false;
+        TRACK_TYPES.forEach(function (t) {
+            if (!counts[t.key] && t.key !== "track") return;
+            any = true;
+            checkRow(layersBody, t.label, trackOn(t.key), function (on) {
+                layerState.tracks[t.key] = on;
+                saveLayers();
+                dirty = true;
+                draw();
+            }, lineSwatch(t.key), counts[t.key] || 0);
+        });
+        if (!any) {
+            var none = document.createElement("p");
+            none.className = "note small";
+            none.textContent = "Waiting for world_tracks.json.";
+            layersBody.appendChild(none);
+        }
+        var tn = document.createElement("p");
+        tn.className = "note small";
+        tn.textContent = "Unticking a bridge, wall or bumper draws it as plain track; unticking a bank hides it.";
+        layersBody.appendChild(tn);
+        var h3 = document.createElement("h3");
+        h3.textContent = "Cars (" + (carStyle === "type" ? "colour = type, fill = load" : "icons") + ")";
+        layersBody.appendChild(h3);
+        var leg = document.createElement("div");
+        leg.className = "carleg";
+        [["Empty", 0, false], ["Partly loaded", 0.5, false], ["Full", 1, false], ["Brake on", 1, true]].forEach(function (x) {
+            var s = document.createElement("span");
+            s.appendChild(carSwatch("#cd5c5c", x[1], x[2]));
+            s.appendChild(document.createTextNode(x[0]));
+            leg.appendChild(s);
+        });
+        layersBody.appendChild(leg);
+        var w = shownWorld();
+        var types = {};
+        ((w && w.frames) || []).forEach(function (f) { if (!f.loco) types[prettyType(f)] = carBaseColor(f); });
+        var tl = document.createElement("div");
+        tl.className = "carleg types";
+        Object.keys(types).sort().forEach(function (name) {
+            var s = document.createElement("span");
+            s.appendChild(carSwatch(types[name], 1, false));
+            s.appendChild(document.createTextNode(name));
+            tl.appendChild(s);
+        });
+        layersBody.appendChild(tl);
+        var styleRow = document.createElement("label");
+        styleRow.className = "lyr";
+        var styleBox = document.createElement("input");
+        styleBox.type = "checkbox";
+        styleBox.checked = carStyle === "type";
+        styleBox.addEventListener("change", function () {
+            carStyle = styleBox.checked ? "type" : "icon";
+            try { localStorage.setItem("raillink-carstyle", carStyle); } catch (e) {}
+            renderLayers();
+            dirty = true;
+            draw();
+        });
+        styleRow.appendChild(styleBox);
+        var st = document.createElement("span");
+        st.textContent = "Colour cars by type and load (off = plain icons)";
+        styleRow.appendChild(st);
+        layersBody.appendChild(styleRow);
+    }
+    function setLayers(open) {
+        if (!layersEl) return;
+        layersEl.hidden = !open;
+        layerState.open = !!open;
+        saveLayers();
+        if (layersBtn) layersBtn.setAttribute("aria-pressed", open ? "true" : "false");
+        renderLayers();
     }
 
     function setStatus(text) {
@@ -679,9 +989,9 @@
 
     function drawTracks() {
         if (!tracks || !tracks.tracks) return;
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = colorWithAlpha(colors.tracks, 0.9);
         var list = tracks.tracks;
+        var ppc = P.pxPerCm(view.zoom);
+        var vis = [];
         for (var i = 0; i < list.length; i++) {
             var t = list[i];
             if (!t) continue;
@@ -691,10 +1001,58 @@
             var pa = worldToScreen(a.x, a.y);
             var pb = b.x == null ? pa : worldToScreen(b.x, b.y);
             if (!onScreen(pa, 80) && !onScreen(pb, 80)) continue;
-            try {
-                strokeCurve(a, b, t.start_tangent, t.end_tangent);
-            } catch (e) {}
+            vis.push({ t: t, a: a, b: b, cat: trackCat(t) });
         }
+        // 1. beds under the rails: banks, walls, bridges, tunnels (each only while its type is ticked)
+        vis.forEach(function (v) {
+            var c = v.cat;
+            if (c === "track" || c === "bumper" || !trackOn(c)) return;
+            ctx.save();
+            ctx.lineCap = "butt";
+            if (c === "ballast") { ctx.lineWidth = Math.max(3, 1500 * ppc); ctx.strokeStyle = colorWithAlpha(trackColor(c), 0.5); }
+            else if (c === "wall") { ctx.lineWidth = Math.max(3.5, 1000 * ppc); ctx.strokeStyle = colorWithAlpha(trackColor(c), 0.75); }
+            else if (c === "tunnel") { ctx.lineWidth = Math.max(4, 500 * ppc); ctx.strokeStyle = colorWithAlpha(trackColor(c), 0.75); ctx.setLineDash([6, 4]); }
+            else { ctx.lineWidth = Math.max(4.5, 600 * ppc); ctx.strokeStyle = trackColor(c); }
+            try { strokeCurve(v.a, v.b, v.t.start_tangent, v.t.end_tangent); } catch (e) {}
+            ctx.restore();
+        });
+        // 2. rails (banks have none)
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = colorWithAlpha(colors.tracks, 0.9);
+        vis.forEach(function (v) {
+            if (v.cat === "ballast") return;
+            if (v.cat === "track" && !trackOn("track")) return;
+            if (v.cat === "bumper" && trackOn("bumper")) return;
+            try { strokeCurve(v.a, v.b, v.t.start_tangent, v.t.end_tangent); } catch (e) {}
+        });
+        // 3. bumpers: the spline in red plus a stop bar across its free end
+        if (trackOn("bumper")) vis.forEach(function (v) { if (v.cat === "bumper") drawBumper(v, ppc); });
+    }
+
+    function drawBumper(v, ppc) {
+        var t = v.t;
+        var conn = t.connections || {};
+        ctx.save();
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = trackColor("bumper");
+        try { strokeCurve(v.a, v.b, t.start_tangent, t.end_tangent); } catch (e) {}
+        // the free end is the one with no connection (end by default)
+        var atStart = conn.start1 == null && conn.end1 != null;
+        var end = atStart ? v.a : v.b;
+        var other = atStart ? v.b : v.a;
+        var pe = worldToScreen(end.x, end.y);
+        var po = worldToScreen(other.x, other.y);
+        var dx = pe.sx - po.sx, dy = pe.sy - po.sy;
+        var d = Math.hypot(dx, dy) || 1;
+        var nx = -dy / d, ny = dx / d;
+        var half = Math.max(5, 250 * ppc);
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(pe.sx + nx * half, pe.sy + ny * half);
+        ctx.lineTo(pe.sx - nx * half, pe.sy - ny * half);
+        ctx.stroke();
+        ctx.restore();
     }
 
     function dot(x, y, color, r) {
@@ -1138,12 +1496,13 @@
         if (!world) return [];
         var hits = [];
         var switchTol = switchHitTol();
-        worldSwitches(world).forEach(function (item) {
+        if (layerOn("switches")) worldSwitches(world).forEach(function (item) {
             var d = switchHitDist(item, sx, sy);
             if (d <= switchTol) hits.push({ kind: "switch", item: item, d: d });
         });
         (world.frames || []).forEach(function (item) {
             if (item.x == null || item.y == null) return;
+            if (!layerOn(item.loco ? "locos" : "cars")) return;
             var p = worldToScreen(item.x, item.y);
             var kind = item.loco ? "engine" : "car";
             var r = hitRadius(item.loco ? "loco" : "car", item.loco ? 14 : 9);
@@ -1159,32 +1518,39 @@
         if (!world) return;
         (world.industries || []).forEach(function (item) {
             if (item.x == null || item.y == null) return;
+            if (!layerOn(industryLayer(item))) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 40)) return;
             if (!drawIcon(markerKey(item), "industry", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#7d9a6a", 5);
         });
         dedupedFacilities(world).forEach(function (item) {
+            if (!layerOn("facilities")) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 40)) return;
             if (!drawIcon(markerKey(item), "facility", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#6a8caf", 4);
         });
         (world.turntables || []).forEach(function (item) {
             if (item.x == null || item.y == null) return;
+            if (!layerOn("turntables")) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 40)) return;
             if (!drawIcon("turntable", "turntable", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#9a8f6a", 5);
         });
-        if (showSwitchLegs) {
+        if (showSwitchLegs && layerOn("switches")) {
             worldSwitches(world).forEach(function (item) {
                 if (item.x == null || item.y == null) return;
                 try { drawSwitchLegs(item); } catch (e) {}
             });
         }
         // Cars first so locomotives are drawn on top of them.
-        (world.frames || []).filter(function (f) { return !f.loco; }).forEach(function (item) {
+        (world.frames || []).filter(function (f) { return !f.loco && layerOn("cars"); }).forEach(function (item) {
             if (item.x == null || item.y == null) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 30)) return;
+            if (carStyle === "type") {
+                drawCarBody(item, p, activeTint(item));
+                return;
+            }
             var h = sideHeading(item);
             var key = /box|covered|reefer|stock/i.test(String(item.type || "") + " " + String(item["class"] || "")) ? "boxcar" : "wagon";
             var bt = activeTint(item);
@@ -1194,7 +1560,7 @@
                 dot(item.x, item.y, bt ? mixHex("#8aa0a8", bt) : "#8aa0a8", 3);
             }
         });
-        (world.frames || []).filter(function (f) { return f.loco; }).forEach(function (item) {
+        (world.frames || []).filter(function (f) { return f.loco && layerOn("locos"); }).forEach(function (item) {
             if (item.x == null || item.y == null) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 30)) return;
@@ -1222,6 +1588,7 @@
         });
         worldSwitches(world).forEach(function (item) {
             if (item.x == null || item.y == null) return;
+            if (!layerOn("switches")) return;
             var p = switchIconPos(item);
             if (!onScreen(p, 20)) return;
             var size = iconSize("switch");
@@ -1249,6 +1616,7 @@
         });
         (world.players || []).forEach(function (item) {
             if (item.x == null || item.y == null) return;
+            if (!layerOn("players")) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 30)) return;
             var yaw = Number(item.yaw) || 0;
@@ -1372,11 +1740,11 @@
         }
         if (switches.length === 1) return switches[0];
         if (rolling.length === 1) return rolling[0];
-        var found = nearest(world && world.players, sx, sy, hitRadius("player", 14));
+        var found = layerOn("players") ? nearest(world && world.players, sx, sy, hitRadius("player", 14)) : null;
         if (found) return { kind: "player", item: found };
-        found = nearest(world && world.industries, sx, sy, hitRadius("industry", 12));
+        found = nearest(((world && world.industries) || []).filter(function (it) { return layerOn(industryLayer(it)); }), sx, sy, hitRadius("industry", 12));
         if (found) return { kind: "industry", item: found };
-        found = nearest(world && world.facilities, sx, sy, hitRadius("facility", 12));
+        found = layerOn("facilities") ? nearest(world && world.facilities, sx, sy, hitRadius("facility", 12)) : null;
         if (found) return { kind: "facility", item: found };
         return null;
     }
@@ -1715,6 +2083,27 @@
         parent.appendChild(label);
     }
 
+    // Row with a cargo icon: "Lumber 3 / 8 (partial)". No freight type (or None) reads "Empty".
+    function addCargoRow(parent, label, freight, amount, max, extra) {
+        var row = document.createElement("div");
+        row.className = "row cargo";
+        var a = document.createElement("span");
+        a.textContent = label;
+        var b = document.createElement("span");
+        var none = !freight || freight === "None";
+        if (!none) b.appendChild(cargoIconEl(freight));
+        var txt = none ? (Number(amount) > 0 ? "Unknown cargo " + fmtAmt(amount) : "Empty") : freightLabel(freight) + " " + fmtAmt(amount);
+        if (!none || Number(amount) > 0) {
+            if (max != null && isFinite(Number(max)) && Number(max) > 0) txt += " / " + fmtAmt(max);
+        }
+        if (extra && !(none && extra === "empty")) txt += " (" + extra + ")";
+        b.appendChild(document.createTextNode(txt));
+        row.appendChild(a);
+        row.appendChild(b);
+        parent.appendChild(row);
+        return row;
+    }
+
     function openSwitch(item) {
         selection = item;
         showPanel(labelOf(item.class) || "Switch");
@@ -1809,7 +2198,7 @@
         addRow(panelBody, "Number", item.number);
         addRow(panelBody, "Type", labelOf(item.type || item.class));
         addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
-        if (item.freight_type) addRow(panelBody, "Freight", labelOf(item.freight_type) + (item.freight_amount != null ? " (" + item.freight_amount + ")" : ""));
+        if (item.freight_type || item.freight_amount != null) addCargoRow(panelBody, "Freight", item.freight_type, item.freight_amount, item.freight_max, loadWord(item));
         if (item.is_tender || item.tender || /tender/i.test(String(item.type || ""))) {
             suppliesEl = document.createElement("div");
             suppliesEl.className = "supplies";
@@ -2156,16 +2545,31 @@
             b.addEventListener("click", function () {
                 listTab = t.key;
                 try { localStorage.setItem("raillink-listtab", listTab); } catch (e) {}
-                renderLists();
+                renderLists(true);
             });
             listTabsEl.appendChild(b);
         });
     }
-    function renderLists() {
+    // A snapshot rebuilds the lists and the coupling bar; never between a press and its click.
+    var uiHoldUntil = 0;
+    function uiHeld() { return Date.now() < uiHoldUntil; }
+    function holdUi() { uiHoldUntil = Date.now() + 1500; }
+    function releaseUi() {
+        if (!uiHoldUntil) return;
+        uiHoldUntil = 0;
+        setTimeout(function () { renderLists(); renderConsist(); }, 40);
+    }
+    var listSig = "";
+    function renderLists(force) {
         if (!listsEl || listsEl.hidden || !listBody) return;
+        if (uiHeld() && !force) return;
         renderListTabs();
         var q = String((listSearch && listSearch.value) || "").trim().toLowerCase();
         var rows = listRows(listTab).filter(function (r) { return rowMatches(r, q); });
+        var sig = listTab + "\u0001" + q + "\u0001" + (selection && selection.id) + "\u0001" + (follow && followTarget ? followTarget.kind + followTarget.id : "") + "\u0001" +
+            rows.map(function (r) { return r.item.id + "|" + r.title + "|" + r.detail; }).join("\u0002");
+        if (sig === listSig && !force && listBody.children && listBody.children.length) return;
+        listSig = sig;
         var keep = listBody.scrollTop || 0;
         listBody.textContent = "";
         if (!rows.length) {
@@ -2237,6 +2641,7 @@
     // The consist of the selected frame, walked through coupled_front / coupled_rear. Links are per car
     // (a car may be turned round), so from each car the onward link is whichever one does not point back.
     var consistEl = document.getElementById("consist");
+    var consistSig = "";
     function walkConsist(start, firstId, byId, seen) {
         var out = [];
         var prev = start.id;
@@ -2286,7 +2691,13 @@
         }
         var live = frameById(sel.id);
         if (!live) { consistEl.hidden = true; return; }
+        if (uiHeld()) return;
         var c = consistOf(live);
+        var csig = live.id + "\u0001" + c.frontEnd + c.rearEnd + "\u0001" + c.cars.map(function (f) {
+            return f.id + "|" + frameName(f, "") + "|" + labelOf(f.number) + "|" + Math.round(brakeFrac(f) * 100) + "|" + carLoadFrac(f) + "|" + f.freight_type;
+        }).join("\u0002");
+        if (csig === consistSig && !consistEl.hidden && consistEl.children && consistEl.children.length) return;
+        consistSig = csig;
         consistEl.textContent = "";
         var head = document.createElement("div");
         head.className = "consist-head";
@@ -2450,6 +2861,10 @@
             describeWorld();
             if (selection && selection.id) refreshSelection();
             try { renderConsist(); renderLists(); paintFollow(); } catch (e) {}
+            try {
+                var typeSig = (body.frames || []).filter(function (f) { return !f.loco; }).map(function (f) { return prettyType(f); }).sort().join(",");
+                if (typeSig !== lastTypeSig) { lastTypeSig = typeSig; renderLayers(); }
+            } catch (e) {}
             try { tidyNames(); } catch (e) {}
             updateOverlay();
             dirty = true;
@@ -2518,6 +2933,7 @@
             // An empty list from a menu or grace export must not erase the drawn track of the same level.
             if (!body.tracks.length && have && (!body.level || !tracks.level || body.level === tracks.level)) return;
             tracks = body;
+            try { renderLayers(); } catch (e) {}
             dirty = true;
             draw();
         } catch (e) {
@@ -2721,7 +3137,14 @@
     if (listsBtn) listsBtn.addEventListener("click", function () { setLists(listsEl.hidden); });
     var listsClose = document.getElementById("lists-close");
     if (listsClose) listsClose.addEventListener("click", function () { setLists(false); });
-    if (listSearch) listSearch.addEventListener("input", function () { renderLists(); });
+    if (listSearch) listSearch.addEventListener("input", function () { renderLists(true); });
+    if (layersBtn) layersBtn.addEventListener("click", function () { setLayers(layersEl.hidden); });
+    var layersClose = document.getElementById("layers-close");
+    if (layersClose) layersClose.addEventListener("click", function () { setLayers(false); });
+    if (layerState.open) setLayers(true);
+    [listsEl, consistEl, layersEl].forEach(function (el) { if (el) el.addEventListener("pointerdown", holdUi); });
+    window.addEventListener("pointerup", releaseUi);
+    window.addEventListener("pointercancel", releaseUi);
     teleportBtn.addEventListener("click", function () {
         teleportMode = !teleportMode;
         teleportBtn.setAttribute("aria-pressed", teleportMode ? "true" : "false");
