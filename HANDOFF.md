@@ -62,7 +62,7 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `1d9cfa3` | XZX-22 items 4-6: track colours by spline type with legend and bumpers, cars by type and load with cargo icons (`RRMap/public/icons/products`, old RROx art), layer toggles. Map only. |
 | `6ab5e7a` | XZX-22 item 7: old RROx community backgrounds in `RRMap/public/bg` (bg1-5, bg8-10, 10.9 MB) and the inverted hi-res tile choices; `server.js` serves `.jpg`. |
 | `06d30a4` | XZX-23 items 8-10: storage cargo/max, facility stores, `freight_max`, generator/compressor valves (`export.lua`, `commands.lua`, `bridge.js`, `map.js`). Lua change: needs a game restart. |
-| auto-brake commit | XZX-25: `auto_brake_locos_on_load` (config, default true). After grace, host only, once per world load (`export.load_token`, incremented on LoadMap and when the game mode name changes): `SetBrakeValue(1.0)` on each `bIsLoco` frame, pcall/readback, one events.jsonl ack per loco plus a summary. Retries 50 ticks if no cars yet. Tenders/freight/caboose untouched. Lua change: needs a game restart. |
+| `f252b1d` | XZX-25: `auto_brake_locos_on_load` (config, default true). After grace, host only, once per world load (`export.load_token`, incremented on LoadMap and when the game mode name changes): `SetBrakeValue(1.0)` on each `bIsLoco` frame, pcall/readback, one events.jsonl ack per loco plus a summary. Retries 50 ticks if no cars yet. Tenders/freight/caboose untouched. Lua change: needs a game restart. |
 
 Everything in this table is pushed to `origin/prototype`. Standing rule from Anthony: push `prototype` right after every commit (plain `git push origin prototype`, never force, never touch `Archived-version`). The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
@@ -217,7 +217,7 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 
 ## Where the work stopped
 
-Latest (6 Dec 2026, evening): XZX-25 (auto-brake locos on load) is built; confirm the commit hash in the table above after the push. XZX-22 and XZX-23 were already pushed (`97c978f`, `1d9cfa3`, `6ab5e7a`, `06d30a4`). The new Lua is installed in the game folder (hash-matched) but needs Anthony to restart the game; checklist 43-49 need only Ctrl+F5, 50-54 need the restart. Older notes below.
+Latest (6 Dec 2026, evening): XZX-25 (auto-brake locos on load) is pushed as `f252b1d`. XZX-22 and XZX-23 were already pushed (`97c978f`, `1d9cfa3`, `6ab5e7a`, `06d30a4`). The new Lua is installed in the game folder (hash-matched) but needs Anthony to restart the game; checklist 43-49 need only Ctrl+F5, 50-54 need the restart. Older notes below.
 
 Phase 0, 1, and 2 source are committed and the 12:51 boot proved switch, regulator, and a teleport near-miss. Phase 3 map exists on disk and is uncommitted. Anthony has used the page. He rejected the Lake Valley image on Aurora Falls, and that default is fixed. He then asked for the Settings color menu, and that is in `RRMap\public`.
 
