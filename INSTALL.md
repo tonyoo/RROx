@@ -46,6 +46,7 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 
 - **Ground** (top bar): Auto (the game's own map image for the level), game map + height lines, game minimap, none, or the old Pine Valley / Lake Valley tiles (manual only).
 - **Follow** keeps you centred; **Teleport** turns on teleport clicks (host only); **+ / -** zoom.
+- The small badge next to the status text says how the page gets updates: **live · hub** (pushed through the hub), **live · files** (pushed by the map server watching the bridge folder, no hub) or **polling** (no live stream; the page asks every second, as before). All three show the same map; live is just quicker. **Status** opens the status page.
 - **Settings** button:
   - **Tracks / Switches / Locomotives** colours; **Reset colors** restores the defaults.
   - **Switch routes:** draws each switch's legs and marks the route it is set to.

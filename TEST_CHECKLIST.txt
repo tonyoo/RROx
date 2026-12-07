@@ -48,3 +48,9 @@ Phase 5 — localhost hub. Run map.bat (it starts the hub), Ctrl+F5 the page.
 31. Run kill_map.bat, then start only the map (node server.js in RRMap) without the hub: the status page says Active: Files within about 5 seconds and the map keeps working. Run map.bat again: Active: Hub.
 32. Put {"ipc": "files"} in RRMap\rrmap.json and run map.bat: Active: Files, ipc setting files, even though the hub runs. Delete rrmap.json and run map.bat again.
 33. Search RRMap\logs\hub.log and the status JSON for the text inside %APPDATA%\RROxBridge\hub.token: it is not there.
+
+Phase 6 — push updates (no Lua change, no game restart needed). Ctrl+F5 the page.
+
+34. With map.bat running, the badge next to the status text says "live · hub". Drive a train: the marker moves on each snapshot (about once a second) with no extra delay.
+35. Run kill_map.bat, then node server.js alone: the badge says "live · files" and the map still updates. Stop the server: within about 5 seconds the badge says "polling" and the stale overlay rules are unchanged. Run map.bat: "live · hub" again.
+36. Leave the map open through a game restart (menu, load, grace): no flicker, the last good world stays until the new boot exports, as before.

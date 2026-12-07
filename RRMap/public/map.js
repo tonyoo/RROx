@@ -27,6 +27,9 @@
     var failSince = 0;      // when the current streak of bad/missing/stale polls began; 0 = healthy
     var lastLive = null;    // last snapshot that was not a menu or grace snapshot
     var worldBusy = false;
+    // Phase 6 push: the server sends world/tracks/events notices over /api/stream (SSE); the timers
+    // below only poll slowly while that stream is healthy, and go back to full polling when it is not.
+    var push = { es: null, last: 0, transport: "", again: false };
     var tracksBusy = false;
     var SOFT_WAIT_MS = 5000; // a bad poll streak shorter than this is never shown
     var staleEl = document.getElementById("stale");
@@ -2106,9 +2109,60 @@
     describeWorld();
     draw();
 
-    setInterval(function () { pollWorld().catch(function () {}); }, 1000);
+    function pushLive() {
+        return !!push.es && Date.now() - push.last < 5000;
+    }
+
+    function showTransport() {
+        var el = document.getElementById("transport");
+        if (!el) return;
+        var text = "polling";
+        var title = "No live stream from the map server; the page polls every second.";
+        if (pushLive()) {
+            text = push.transport === "hub" ? "live · hub" : "live · files";
+            title = push.transport === "hub" ? "Updates are pushed through the RailLink hub." : "Updates are pushed by the map server watching the bridge files (no hub).";
+        }
+        el.textContent = text;
+        el.title = title;
+    }
+
+    function pushWorld() {
+        push.last = Date.now();
+        if (worldBusy) { push.again = true; return; }
+        pollWorld().catch(function () {}).then(function () {
+            if (push.again) { push.again = false; pollWorld().catch(function () {}); }
+        });
+    }
+
+    function startPush() {
+        if (typeof EventSource === "undefined") return;
+        var es;
+        try { es = new EventSource("/api/stream"); } catch (e) { return; }
+        push.es = es;
+        es.addEventListener("world", pushWorld);
+        es.addEventListener("tracks", function () { push.last = Date.now(); pollTracks().catch(function () {}); });
+        es.addEventListener("events", function () { push.last = Date.now(); pollEvents().catch(function () {}); });
+        es.addEventListener("status", function (e) {
+            push.last = Date.now();
+            try { push.transport = String(JSON.parse(e.data).transport || ""); } catch (err) {}
+            showTransport();
+        });
+        es.onerror = function () { showTransport(); };
+    }
+
+    var slowTick = 0;
+    setInterval(function () {
+        slowTick += 1;
+        showTransport();
+        if (!pushLive() || slowTick % 5 === 0) pollWorld().catch(function () {});
+    }, 1000);
     setInterval(function () { pollTracks().catch(function () {}); }, 5000);
-    setInterval(function () { pollEvents().catch(function () {}); }, 400);
+    var eventTick = 0;
+    setInterval(function () {
+        eventTick += 1;
+        if (!pushLive() || eventTick % 10 === 0) pollEvents().catch(function () {});
+    }, 400);
+    startPush();
     setInterval(updateOverlay, 1000);
     loadGameManifest();
     pollWorld().catch(function () {});

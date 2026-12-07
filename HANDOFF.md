@@ -54,7 +54,8 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 | `bea3cbd` | `rename_frame` host command and the map's in-game rename option; `/api/command` loopback/JSON guard. |
 | `2c1818b` | `kill_map.bat`; `map.bat` calls it first. |
 | `bf49b8d` | Phase 4 docs: `INSTALL.md`, README, checklist 20–28, this file. |
-| Phase 5 commit | Localhost hub (`RRMap/hub.js`, `bridge.js`, `hubclient.js`), the status page, `server.js` hub mode with file fallback, `map.bat` / `kill_map.bat` start and stop the hub, checklist 29–33. |
+| `3b4ba9f` | Phase 5: localhost hub (`RRMap/hub.js`, `bridge.js`, `hubclient.js`), the status page, `server.js` hub mode with file fallback, `map.bat` / `kill_map.bat` start and stop the hub, checklist 29–33. |
+| Phase 6 commit | `PHASE6.md` (transport research and decision), the map page driven by `/api/stream` push with polling fallback and the transport badge, checklist 34–36. No Lua change. |
 
 Everything after `6d79196`, plus the Phase 4 docs commit (`INSTALL.md`, README, checklist 20–28, this file), is local on `prototype` and not pushed; Anthony asked for commits only. The working tree should be clean except the ignored folders (`bak-*`, `RRMap/data`, `RRMap/art`, `RRMap/extract`).
 
@@ -159,6 +160,13 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 - `map.bat` sets `RRHUB_QUIET=1` and runs `start "" /b node hub.js` so the hub shares the map window. `kill_map.bat` stops node running this folder's `server.js` or `hub.js`, or owning 4732 / 4733; only the map port decides its exit code. Hub log: `RRMap\logs\hub.log` (rotates at 1 MB, gitignored). `RRMap/rrmap.json` is gitignored too.
 - Tests (box, temp bridge, ports 47322/47333; also on the PC): files push, hub connect, hub world push, command via hub, inbox line written, bad Host refused, bad token rejected, unauthenticated request closed, idempotent repeat writes one line, kill hub -> files, frozen hub -> files, restart hub -> hub again, ipc files ignores a running hub, a 79 KB world served from the file. Backups: `RRMap\bak-phase5\`.
 
+## Transport (Phase 6)
+
+- Result: there is **no safe in-process socket or pipe for RRWorld** on this UE4SS v4.0.0 install, so RRWorld stays on files and the push happens outside the game: the map server and the hub watch `%APPDATA%\RROxBridge` (`fs.watch` plus a 1 s safety poll) and push to the page over SSE (`/api/stream`). Details and the before/after are in `PHASE6.md`.
+- Why: no socket DLL ships with the game or UE4SS; `UE4SS.dll` exports 4511 symbols and none are `lua_*` / `luaL_*`, so a LuaSocket-style C module cannot link; UE4SS 4 Lua is 5.4 (no LuaJIT FFI); a Lua `io.open` write to a named pipe blocks the game thread when the reader stalls; `io.popen` spawns a process on the game thread and also blocks on a full pipe. Any of those breaks the "no blocking call on the game thread" rule. A C++ UE4SS mod could do it but means a native DLL in the game process, a new crash surface, for well under 1 s gain.
+- The page: `map.js` opens `EventSource("/api/stream")`; `world` / `tracks` / `events` notices trigger the same fetches as before (one in flight, a second notice during a fetch queues one re-fetch). While the stream is healthy (a `status` notice every 2 s), the 1 s world poll runs every 5 s and the 0.4 s events poll every 4 s as a safety net; after 5 s without a notice the page polls at the old rates. The single synchronous `draw()` and the keep-last-good rules are unchanged. Badge `#transport`: "live · hub", "live · files", "polling".
+- Off switch: none needed for the game (nothing changed there). For the page, a browser without `EventSource` or a dead stream simply polls. `{"ipc": "files"}` in `RRMap\rrmap.json` drops the hub but keeps the server's own watch-and-push.
+
 ## Lua layout
 
 `RRWorld\Scripts\`: `config.lua`, `util.lua`, `ipc.lua`, `export.lua`, `commands.lua`, `main.lua`. Loaded from `Scripts\main.lua`. The live tick is 100 ms. World export is every 10 polls, or immediately after a command. Tracks every 15 s. Log line for a good boot: `ready: phase 2 commands`.
@@ -171,7 +179,7 @@ Phase 0, 1, and 2 source are committed and the 12:51 boot proved switch, regulat
 
 A later boot at 13:12 loaded Aurora Falls and exported through seq 103 at 13:14:03. The log then went quiet while `arr` was still running. Do not treat that as the current boot. Read `world.json` `boot_id`, `seq`, and `t` before believing any id or any "the exporter is dead" note.
 
-Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) is done (2026-12-06, see "Hub (Phase 5)"); checklist items 29–33 are not signed off. Phase 6 (pipe or socket) is next. Multiplayer web sharing and gamepad stay out.
+Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off without touching RRAutoSave, RRAutoSave off and how to re-enable it, restart every 1–2 hours, map.bat / kill_map.bat, Settings, supplies, names and in-game rename, troubleshooting), README status, and `TEST_CHECKLIST.txt` items 20–28. Items 20–28 are not signed off; 22, 24 and 25 need the game restarted onto the current Lua. Phase 5 (localhost hub) is done (2026-12-06, see "Hub (Phase 5)"); checklist items 29–33 are not signed off. Phase 6 is done as push from the map server and hub (`PHASE6.md`; no in-game socket, no Lua change); checklist items 34–36 are not signed off. All planned phases are now built. Multiplayer web sharing and gamepad stay out.
 
 ## If something breaks
 
