@@ -1309,9 +1309,16 @@
         return names[Math.round(deg / 45) % 8] + " (" + Math.round(deg) + "\u00b0)";
     }
 
+    // XZX-32: this was recomputed (O(S^2)) for every switch on every draw. Switch positions only change with a
+    // new world object, so the groups are cached per world snapshot.
+    var toeGroupsCache = { world: null, n: -1, groups: null };
+
     function switchToeGroups() {
         var world = shownWorld();
         var list = worldSwitches(world);
+        if (toeGroupsCache.world === world && toeGroupsCache.n === list.length && toeGroupsCache.groups) {
+            return toeGroupsCache.groups;
+        }
         var groups = [];
         var seen = {};
         for (var i = 0; i < list.length; i++) {
@@ -1328,6 +1335,7 @@
                 groups.push(group);
             }
         }
+        toeGroupsCache = { world: world, n: list.length, groups: groups };
         return groups;
     }
 
@@ -2613,6 +2621,8 @@
         });
         return best;
     }
+    // XZX-32: longest chain walked from one car (was 120, which clipped long trains).
+    var CONSIST_WALK_CAP = 400;
     function otherEnd(car, fromId) {
         if (car.coupled_front === fromId) return car.coupled_rear;
         if (car.coupled_rear === fromId) return car.coupled_front;
@@ -2622,7 +2632,7 @@
     function walkFrom(start, firstId, byId) {
         var out = [], prev = start.id, id = firstId, seen = {};
         seen[start.id] = true;
-        while (id && byId[id] && !seen[id] && out.length < 120) {
+        while (id && byId[id] && !seen[id] && out.length < CONSIST_WALK_CAP) {
             var cur = byId[id];
             seen[cur.id] = true;
             out.push(cur);
@@ -3475,7 +3485,7 @@
             var cur = byId[id];
             if (!cur) { end = "unknown"; break; }
             if (seen[cur.id]) { end = "loop"; break; }
-            if (out.length >= 120) { end = "cap"; break; }
+            if (out.length >= CONSIST_WALK_CAP) { end = "cap"; break; }
             seen[cur.id] = true;
             out.push(cur);
             var next;

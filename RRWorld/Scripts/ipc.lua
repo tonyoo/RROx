@@ -19,6 +19,9 @@ return function(config, util)
 
     local function escape(s)
         if type(s) ~= "string" then s = tostring(s or "") end
+        -- Fast path (XZX-32): almost every key and value has nothing to escape. Returning it as is gives the
+        -- same output as the byte loop below and skips one table slot and one string per byte.
+        if not s:find('[%c"\\]') then return s end
         local parts = {}
         for i = 1, #s do
             local b = s:byte(i)
@@ -44,6 +47,10 @@ return function(config, util)
         end
         return table.concat(parts)
     end
+
+    -- Field names repeat on every row of every snapshot; remember their encoded form.
+    local key_json = {}
+    local key_count = 0
 
     local function encode(v)
         local tv = type(v)
@@ -71,7 +78,16 @@ return function(config, util)
             local parts = {}
             local kvs = v.kvs
             for i = 1, #kvs do
-                parts[i] = encode(kvs[i][1]) .. ":" .. encode(kvs[i][2])
+                local k = kvs[i][1]
+                local kj = key_json[k]
+                if kj == nil then
+                    kj = encode(k)
+                    if type(k) == "string" and #k <= 64 and key_count < 4000 then
+                        key_json[k] = kj
+                        key_count = key_count + 1
+                    end
+                end
+                parts[i] = kj .. ":" .. encode(kvs[i][2])
             end
             return "{" .. table.concat(parts, ",") .. "}"
         end

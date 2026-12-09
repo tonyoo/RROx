@@ -86,6 +86,16 @@ return function(config, util, ipc)
         snapshot_mode = "",
         capped = {},
         load_token = 0,   -- increments on LoadMap and when the game mode name changes (a new world or save)
+        -- XZX-32 caches (all cleared by reset_caches on a new load)
+        export_n = 0,         -- live export counter
+        frame_cache = {},     -- id -> { S = static fields of a plain car, next = tick to re-read, seen = tick }
+        frame_stagger = 0,
+        frames_list = nil, frames_cls = nil, frames_next = 0,
+        gm = nil, gm_n = 0,
+        group = nil, group_at = 0,     -- industries / facilities / turntables / players, re-read every industry_interval_seconds
+        switch_objs = nil,             -- switch tracks found by the last full track pass
+        track_job = nil,               -- chunked track export in progress
+        ema_ms = 0, last_ms = 0,
     }
 
     local function new_boot()
@@ -222,11 +232,9 @@ return function(config, util, ipc)
         return util.omap(row)
     end
 
-    -- Id of another actor referenced by a property (coupled cars), or nil. Every read is pcall-wrapped in util.
+    -- XZX-32: coupled-car id without the GetFullName string that util.child builds for every link on every tick.
     local function frame_link(obj, prop)
-        local other = util.child(obj, prop)
-        if not other then return nil end
-        return util.id_of(other)
+        return util.link_id(obj, prop)
     end
 
     -- XZX-28: read-only physics properties (no RPCs). Missing properties are left out.
@@ -234,10 +242,10 @@ return function(config, util, ipc)
         if value ~= nil then row.kvs[#row.kvs + 1] = { key, value } end
     end
 
-    local function add_optional(row, obj)
-        add_kv(row, "pitch", util.actor_pitch(obj))
+    local function add_optional(row, obj, S, pitch)
+        add_kv(row, "pitch", pitch)
         add_kv(row, "loco_pitch_angle", util.read_number(obj, "locopitchangle"))
-        if util.read_bool(obj, "bIsLoco") then
+        if S.loco then
             add_kv(row, "te_lbf", util.read_number(obj, "tractiveeffort_lbf"))
             add_kv(row, "te_current", util.read_number(obj, "currenttractiveeffort"))
             add_kv(row, "te_spec", util.read_number(obj, "TractiveEffort"))
@@ -249,22 +257,43 @@ return function(config, util, ipc)
         end
     end
 
-    local function export_frame(obj)
-        if util.read_bool(obj, "bIsPreviewModel") then return nil end
-        local id = util.id_of(obj)
-        if not id then return nil end
-        local x, y, z, yaw = pos_fields(obj)
-        local reg = util.child(obj, "MyRegulator")
-        local rev = util.child(obj, "MyReverser")
-        local brake = util.child(obj, "MyBrake")
-        local whistle = util.child(obj, "Mywhistle")
-        local valve = util.child(obj, "Myhandvalvecompressor")
-        local gen_valve = util.child(obj, "Myhandvalvegenerator")
-        local boiler = util.child(obj, "MyBoiler")
-        local comp = util.child(obj, "Mycompressor")
-        local tender = util.child(obj, "MyTender")
-        local sander = util.child(obj, "Mysander")
-        local freight = util.child(obj, "FreightChild")
+    -- XZX-32: the fields of a frame that do not change while it exists (name, number, type, class, loco flag,
+    -- component handles). A plain car (no regulator, boiler, tender ... and not a loco or tender) never grows
+    -- components, so its statics are read once and reused for frame_static_ticks exports. Every other frame
+    -- (locos, tenders) is read in full every tick, exactly as before.
+    local function read_statics(obj)
+        local S = {
+            preview = util.read_bool(obj, "bIsPreviewModel"),
+            name = util.read_text(obj, "FrameName"),
+            number = util.read_text(obj, "FrameNumber"),
+            type = util.read_text(obj, "FrameType"),
+            class = util.class_name(obj),
+            loco = util.read_bool(obj, "bIsLoco"),
+            is_tender = util.read_bool(obj, "bIsTender"),
+            fuel_type = util.read_enum(obj, "FrameFuelType"),
+            max_speed = util.read_number(obj, "maxspeedms"),
+            reg = util.child(obj, "MyRegulator"),
+            rev = util.child(obj, "MyReverser"),
+            brake = util.child(obj, "MyBrake"),
+            whistle = util.child(obj, "Mywhistle"),
+            valve = util.child(obj, "Myhandvalvecompressor"),
+            gen_valve = util.child(obj, "Myhandvalvegenerator"),
+            boiler = util.child(obj, "MyBoiler"),
+            comp = util.child(obj, "Mycompressor"),
+            tender = util.child(obj, "MyTender"),
+            sander = util.child(obj, "Mysander"),
+            freight = util.child(obj, "FreightChild"),
+        }
+        S.plain = not (S.loco or S.is_tender or S.reg or S.rev or S.whistle or S.valve or S.gen_valve
+            or S.boiler or S.comp or S.tender or S.sander)
+        return S
+    end
+
+    local function build_frame_row(obj, id, S)
+        local x, y, z = util.actor_pos(obj)
+        local yaw, pitch = util.actor_yaw_pitch(obj)
+        local reg, rev, brake, whistle, valve = S.reg, S.rev, S.brake, S.whistle, S.valve
+        local gen_valve, boiler, comp, tender, sander, freight = S.gen_valve, S.boiler, S.comp, S.tender, S.sander, S.freight
         local regulator = reg and util.read_number(reg, "OpenPercentage") or util.read_number(obj, "ThrottleInput")
         local reverser = nil
         if rev then
@@ -273,17 +302,29 @@ return function(config, util, ipc)
         if reverser == nil then reverser = util.read_number(obj, "ReverserInput") end
         local brake_v = brake and util.read_number(brake, "BrakeValue") or util.read_number(obj, "BrakeInput")
         local ftype = freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil
+        local fmax
+        if S.fmax then
+            local key = ftype or "-"
+            fmax = S.fmax[key]
+            if fmax == nil then
+                fmax = freight_max(freight, ftype) or false
+                S.fmax[key] = fmax
+            end
+            if fmax == false then fmax = nil end
+        else
+            fmax = freight_max(freight, ftype)
+        end
         local row = util.omap({
             { "id", id },
-            { "name", util.read_text(obj, "FrameName") },
-            { "number", util.read_text(obj, "FrameNumber") },
-            { "type", util.read_text(obj, "FrameType") },
-            { "class", util.class_name(obj) },
-            { "loco", util.read_bool(obj, "bIsLoco") },
+            { "name", S.name },
+            { "number", S.number },
+            { "type", S.type },
+            { "class", S.class },
+            { "loco", S.loco },
             { "x", x }, { "y", y }, { "z", z },
             { "yaw", yaw },
             { "speed", util.read_number(obj, "VelocityMetersPerSecond") },
-            { "max_speed", util.read_number(obj, "maxspeedms") },
+            { "max_speed", S.max_speed },
             { "regulator", regulator },
             { "reverser", reverser },
             { "brake", brake_v },
@@ -304,13 +345,13 @@ return function(config, util, ipc)
             }) or nil },
             { "freight_type", ftype },
             { "freight_amount", freight and util.read_number(freight, "CurrentFreight") or nil },
-            { "freight_max", freight_max(freight, ftype) },
+            { "freight_max", fmax },
             -- Live mass from the dumped AFramecar / AFreight headers (units are kilograms).
             -- VehicleTotalMassKg is the current physics total; CurrentFreightMass is the cargo only.
             { "mass_kg", util.read_number(obj, "VehicleTotalMassKg") },
             { "freight_mass_kg", freight and util.read_number(freight, "CurrentFreightMass") or nil },
-            { "is_tender", util.read_bool(obj, "bIsTender") },
-            { "fuel_type", util.read_enum(obj, "FrameFuelType") },
+            { "is_tender", S.is_tender },
+            { "fuel_type", S.fuel_type },
             { "sand", sander and util.omap({
                 { "amount", util.read_number(sander, "SandAmount") },
                 { "max", util.read_number(sander, "MaxSandAmount") },
@@ -324,8 +365,36 @@ return function(config, util, ipc)
             { "coupled_front", frame_link(obj, "CoupledCarFront") },
             { "coupled_rear", frame_link(obj, "CoupledCarRear") },
         })
-        add_optional(row, obj)
+        add_optional(row, obj, S, pitch)
         return row
+    end
+
+    local function export_frame(obj)
+        local id = util.id_of(obj)
+        if not id then return nil end
+        local n = state.export_n
+        local ttl = config.frame_static_ticks or 8
+        local E = state.frame_cache[id]
+        local S
+        if E and E.next > n and ttl > 1 then
+            S = E.S
+        else
+            S = read_statics(obj)
+            if S.plain and not S.preview and ttl > 1 then
+                state.frame_stagger = (state.frame_stagger + 1) % ttl
+                S.fmax = {}
+                E = E or {}
+                E.S = S
+                E.next = n + ttl + state.frame_stagger
+                state.frame_cache[id] = E
+            else
+                E = nil
+                state.frame_cache[id] = nil
+            end
+        end
+        if E then E.seen = n end
+        if S.preview then return nil end
+        return build_frame_row(obj, id, S)
     end
 
     local function is_switch(obj)
@@ -496,9 +565,7 @@ return function(config, util, ipc)
     end
 
     local function link_id(obj, prop)
-        local other = util.child(obj, prop)
-        if not other then return nil end
-        return util.id_of(other)
+        return util.link_id(obj, prop)
     end
 
     local function export_track(obj)
@@ -513,11 +580,12 @@ return function(config, util, ipc)
         if #points == 0 and x ~= nil then
             points[1] = util.omap({ { "x", x }, { "y", y }, { "z", z } })
         end
-        return util.omap({
+        local sw = is_switch(obj)
+        local row = util.omap({
             { "id", id },
             { "type", spline_type_name(util.read_enum(obj, "splineTrackType")) },
             { "class", util.class_name(obj) },
-            { "switch", is_switch(obj) },
+            { "switch", sw },
             { "state", util.read_number(obj, "SwitchState") },
             { "max_state", util.read_number(obj, "MaxSwitchState") },
             { "x", x }, { "y", y }, { "z", z },
@@ -533,6 +601,7 @@ return function(config, util, ipc)
                 { "end3", link_id(obj, "EndSpline3") },
             }) },
         })
+        return row, sw
     end
 
     local function features()
@@ -630,9 +699,21 @@ return function(config, util, ipc)
 
     local M = {}
 
+    -- XZX-32: everything the live export remembers between ticks. Cleared on a new load / world.
+    local function reset_caches()
+        state.frame_cache = {}
+        state.frames_list, state.frames_cls, state.frames_next = nil, nil, 0
+        state.gm, state.gm_n = nil, 0
+        state.group, state.group_at = nil, 0
+        state.switch_objs = nil
+        state.track_job = nil
+        state.last_track_at = 0
+    end
+
     local function mark_new_load(reason)
         state.load_token = state.load_token + 1
         state.world_loaded_at = os.time()
+        reset_caches()
         util.log("new load #" .. tostring(state.load_token) .. " (" .. reason .. ") -> grace period restarted")
     end
 
@@ -643,67 +724,65 @@ return function(config, util, ipc)
         mark_new_load("LoadMap")
     end
 
-    function M.tick(now)
-        now = now or os.time()
-        local gm = find_game_mode()
-        if not gm then
-            set_mode("menu", "")
-            write_named("world.json", shell(nil, true, false, ""))
-            return
+    -- Commands that change a car's static fields (rename, rescue / respawn) call this so the next export re-reads
+    -- the cars instead of waiting for frame_static_ticks, and re-finds the car list.
+    function M.invalidate_frames()
+        state.frame_cache = {}
+        state.frames_next = 0
+    end
+
+    -- Game mode: FindAllOf once, then reuse while the object is alive (re-found every 30 exports as a safety net).
+    local function cached_game_mode()
+        local gm = state.gm
+        if gm and state.gm_n < 30 and util.alive(gm) then
+            state.gm_n = state.gm_n + 1
+            return gm
         end
+        gm = find_game_mode()
+        state.gm = gm
+        state.gm_n = 0
+        return gm
+    end
 
-        local addr = nil
-        pcall(function() addr = gm:GetAddress() end)
-        local gm_name = util.safe_name(gm)
-        if addr ~= state.last_gm_addr or gm_name ~= state.last_gm_name then
-            local new_world = gm_name ~= state.last_gm_name
-            state.last_gm_addr = addr
-            state.last_gm_name = gm_name
-            if new_world then
-                mark_new_load("game mode " .. gm_name)
-            end
+    -- Section timing (os.clock, ms), summed between verbose log lines.
+    local perf = { n = 0, sum = {}, max = {} }
+    local function perf_add(key, ms)
+        perf.sum[key] = (perf.sum[key] or 0) + ms
+        if ms > (perf.max[key] or 0) then perf.max[key] = ms end
+    end
+    local PERF_KEYS = { "find", "frames", "players", "switches", "group", "tracks", "write", "total" }
+    local function perf_line()
+        local parts = {}
+        local n = math.max(1, perf.n)
+        for _, k in ipairs(PERF_KEYS) do
+            parts[#parts + 1] = string.format("%s %.0f/%.0f", k, (perf.sum[k] or 0) / n, perf.max[k] or 0)
         end
+        local line = string.format("perf avg/max ms over %d exports: %s", perf.n, table.concat(parts, ", "))
+        perf.n, perf.sum, perf.max = 0, {}, {}
+        return line
+    end
 
-        local world = world_of(gm)
-        if is_menu_name(world) then
-            set_mode("menu", world)
-            write_named("world.json", shell(gm, true, false, world))
-            return
+    local function alive_only(list)
+        local out = {}
+        for i = 1, #list do
+            if util.alive(list[i]) then out[#out + 1] = list[i] end
         end
+        return out
+    end
 
-        local waited = now - state.world_loaded_at
-        if waited < config.grace_seconds then
-            set_mode("grace", world)
-            write_named("world.json", shell(gm, false, true, world))
-            return
-        end
-
-        set_mode("live", world)
-
-        local frames, frame_cls = util.find_first(FRAME_CLASSES)
+    -- Industries, facilities, turntables and players barely change: re-read them every industry_interval_seconds
+    -- and send the same rows in between.
+    local function refresh_group()
         local players, player_cls = util.find_first(PLAYER_CLASSES)
-        local tracks, track_cls = util.find_first(TRACK_CLASSES)
         local industries, industry_cls = util.find_first(INDUSTRY_CLASSES)
         local turntables, turn_cls = util.find_first(TURNTABLE_CLASSES)
         local cranes = util.find_first(CRANE_CLASSES)
         local waters = util.find_first(WATER_CLASSES)
         local sands = util.find_first(SAND_CLASSES)
 
-        note_match("frames", frame_cls, #frames)
         note_match("players", player_cls, #players)
-        note_match("tracks", track_cls, #tracks)
         note_match("industries", industry_cls, #industries)
         note_match("turntables", turn_cls, #turntables)
-
-        local frame_rows, frame_full = util.each(frames, export_frame, config.max_actors)
-        local player_rows = util.each(players, export_player, config.max_actors)
-        local switches = util.arr({})
-        for i = 1, math.min(#tracks, config.max_tracks) do
-            if is_switch(tracks[i]) then
-                local ok, row = pcall(export_switch, tracks[i])
-                if ok and row then switches[#switches + 1] = row end
-            end
-        end
 
         local seen_cranes = {}
         local industry_rows = util.each(industries, function(obj)
@@ -753,39 +832,195 @@ return function(config, util, ipc)
         end
 
         local turn_rows = util.each(turntables, export_turntable, config.max_actors)
+        return { players = players, industries = industry_rows, facilities = facilities, turntables = turn_rows }
+    end
+
+    -- Chunked track pass: a full pass over every SplineTrack is the most expensive thing the export does, so it
+    -- runs track_chunk tracks per export (the first pass after a load runs all at once so switches show up
+    -- immediately) and writes world_tracks.json when the pass completes. The switches found by the pass are
+    -- remembered, so per-export switch rows no longer scan every track.
+    local function step_tracks(world, now)
+        local job = state.track_job
+        if not job then
+            if state.track_seq ~= 0 and state.switch_objs ~= nil
+                and (now - (state.last_track_at or 0)) < config.track_interval_seconds then
+                return
+            end
+            local tracks, track_cls = util.find_first(TRACK_CLASSES)
+            note_match("tracks", track_cls, #tracks)
+            job = {
+                list = tracks, i = 1, cap = math.min(#tracks, config.max_tracks),
+                rows = util.arr({}), sw = {}, world = world,
+                all_at_once = state.switch_objs == nil,
+            }
+            state.track_job = job
+        end
+        local stop = job.cap
+        if not job.all_at_once then
+            stop = math.min(job.cap, job.i + (config.track_chunk or 300) - 1)
+        end
+        for i = job.i, stop do
+            local obj = job.list[i]
+            local ok, row, sw = pcall(export_track, obj)
+            if ok and row ~= nil then
+                job.rows[#job.rows + 1] = row
+                if sw then job.sw[#job.sw + 1] = obj end
+            end
+        end
+        job.i = stop + 1
+        if job.i > job.cap then
+            state.track_job = nil
+            state.switch_objs = job.sw
+            write_tracks(job.world, job.rows, #job.list > config.max_tracks)
+            state.last_track_at = now
+            if #job.list > config.max_tracks and not state.capped.tracks then
+                state.capped.tracks = true
+                util.log("track export capped at " .. tostring(config.max_tracks))
+            end
+        end
+    end
+
+    function M.last_ms()
+        return state.last_ms, state.ema_ms
+    end
+
+    function M.tick(now)
+        now = now or os.time()
+        local T0 = os.clock()
+        local gm = cached_game_mode()
+        if not gm then
+            set_mode("menu", "")
+            write_named("world.json", shell(nil, true, false, ""))
+            return
+        end
+
+        local addr = nil
+        pcall(function() addr = gm:GetAddress() end)
+        local gm_name = util.safe_name(gm)
+        if addr ~= state.last_gm_addr or gm_name ~= state.last_gm_name then
+            local new_world = gm_name ~= state.last_gm_name
+            state.last_gm_addr = addr
+            state.last_gm_name = gm_name
+            if new_world then
+                mark_new_load("game mode " .. gm_name)
+                state.gm = gm   -- mark_new_load cleared the caches; keep the game mode we just found
+            end
+        end
+
+        local world = world_of(gm)
+        if is_menu_name(world) then
+            set_mode("menu", world)
+            write_named("world.json", shell(gm, true, false, world))
+            return
+        end
+
+        local waited = now - state.world_loaded_at
+        if waited < config.grace_seconds then
+            set_mode("grace", world)
+            write_named("world.json", shell(gm, false, true, world))
+            return
+        end
+
+        set_mode("live", world)
+        state.export_n = state.export_n + 1
+        local n = state.export_n
+        local group_s = config.industry_interval_seconds or 3
+
+        -- car list: FindAllOf every frame_list_refresh_ticks exports, the cached list (alive only) in between
+        local t = os.clock()
+        local frames
+        if state.frames_list == nil or n >= state.frames_next then
+            frames, state.frames_cls = util.find_first(FRAME_CLASSES)
+            state.frames_list = frames
+            state.frames_next = n + (config.frame_list_refresh_ticks or 3)
+            note_match("frames", state.frames_cls, #frames)
+        else
+            frames = alive_only(state.frames_list)
+            state.frames_list = frames
+        end
+        local group_fresh = false
+        if state.group == nil or (now - state.group_at) >= group_s then
+            group_fresh = true
+        end
+        perf_add("find", (os.clock() - t) * 1000)
+
+        t = os.clock()
+        local frame_rows, frame_full = util.each(frames, export_frame, config.max_actors)
+        local cache = state.frame_cache
+        for id, E in pairs(cache) do
+            if E.seen ~= n then cache[id] = nil end
+        end
+        perf_add("frames", (os.clock() - t) * 1000)
+
+        t = os.clock()
+        if group_fresh then
+            state.group = refresh_group()
+            state.group_at = now
+        end
+        local G = state.group
+        perf_add("group", (os.clock() - t) * 1000)
+
+        t = os.clock()
+        local player_rows = util.each(alive_only(G.players), export_player, config.max_actors)
+        perf_add("players", (os.clock() - t) * 1000)
+
+        t = os.clock()
+        local switches = util.arr({})
+        if state.switch_objs == nil then
+            step_tracks(world, now)   -- first pass after a load: all tracks at once so the switches are in this export
+        end
+        local sw_objs = state.switch_objs
+        if sw_objs then
+            for i = 1, #sw_objs do
+                if util.alive(sw_objs[i]) then
+                    local ok, row = pcall(export_switch, sw_objs[i])
+                    if ok and row then switches[#switches + 1] = row end
+                end
+            end
+        end
+        perf_add("switches", (os.clock() - t) * 1000)
+
         local root = shell(gm, false, false, world)
         for i = 1, #root.kvs do
             local key = root.kvs[i][1]
             if key == "players" then root.kvs[i][2] = player_rows end
             if key == "frames" then root.kvs[i][2] = frame_rows end
             if key == "switches" then root.kvs[i][2] = switches end
-            if key == "industries" then root.kvs[i][2] = industry_rows end
-            if key == "facilities" then root.kvs[i][2] = facilities end
-            if key == "turntables" then root.kvs[i][2] = turn_rows end
+            if key == "industries" then root.kvs[i][2] = G.industries end
+            if key == "facilities" then root.kvs[i][2] = G.facilities end
+            if key == "turntables" then root.kvs[i][2] = G.turntables end
         end
+        -- cost of the previous exports, so a live world.json shows what the exporter costs the game thread
+        root.kvs[#root.kvs + 1] = { "perf", util.omap({
+            { "export_ms", math.floor(state.last_ms * 10 + 0.5) / 10 },
+            { "avg_ms", math.floor(state.ema_ms * 10 + 0.5) / 10 },
+        }) }
+        t = os.clock()
         write_named("world.json", root)
+        perf_add("write", (os.clock() - t) * 1000)
 
         if frame_full > config.max_actors and not state.capped.frames then
             state.capped.frames = true
             util.log("frame export capped at " .. tostring(config.max_actors))
         end
 
-        if state.track_seq == 0 or (now - (state.last_track_at or 0)) >= config.track_interval_seconds then
-            local track_rows, track_full = util.each(tracks, export_track, config.max_tracks)
-            write_tracks(world, track_rows, track_full > config.max_tracks)
-            state.last_track_at = now
-            if track_full > config.max_tracks and not state.capped.tracks then
-                state.capped.tracks = true
-                util.log("track export capped at " .. tostring(config.max_tracks))
-            end
-        end
+        t = os.clock()
+        step_tracks(world, now)
+        perf_add("tracks", (os.clock() - t) * 1000)
+
+        local total = (os.clock() - T0) * 1000
+        perf_add("total", total)
+        perf.n = perf.n + 1
+        state.last_ms = total
+        state.ema_ms = state.ema_ms == 0 and total or (state.ema_ms * 0.7 + total * 0.3)
 
         if config.verbose and (now - state.last_log_at) >= 30 then
             state.last_log_at = now
             util.log(string.format(
                 "world seq=%d frames=%d players=%d switches=%d industries=%d facilities=%d",
-                state.seq, #frame_rows, #player_rows, #switches, #industry_rows, #facilities
+                state.seq, #frame_rows, #player_rows, #switches, #G.industries, #G.facilities
             ))
+            util.log(perf_line())
         end
     end
 

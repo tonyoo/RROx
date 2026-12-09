@@ -3,6 +3,11 @@ local ORDERED = {}
 
 local M = {}
 
+-- Non-allocating accessors for pcall (a closure per call is garbage the game thread has to collect).
+local function index_of(o, k) return o[k] end
+local function is_valid_call(o) return o:IsValid() end
+local function address_call(o) return o:GetAddress() end
+
 function M.arr(list)
     return setmetatable(list or {}, ARRAY)
 end
@@ -34,7 +39,7 @@ end
 
 function M.is_real(obj)
     if not obj then return false end
-    local ok, valid = pcall(function() return obj:IsValid() end)
+    local ok, valid = pcall(is_valid_call, obj)
     if not ok or not valid then return false end
     local name = M.safe_name(obj)
     if name:find("Default__", 1, true) or name:find("REINST_", 1, true) or name:find("SKEL_", 1, true) then
@@ -44,7 +49,7 @@ function M.is_real(obj)
 end
 
 function M.id_of(obj)
-    local ok, addr = pcall(function() return obj:GetAddress() end)
+    local ok, addr = pcall(address_call, obj)
     if not ok or addr == nil then return nil end
     if type(addr) == "number" then
         return string.format("%X", addr)
@@ -60,9 +65,24 @@ end
 
 function M.read(obj, name)
     if not obj then return nil end
-    local ok, v = pcall(function() return obj[name] end)
+    local ok, v = pcall(index_of, obj, name)
     if ok then return v end
     return nil
+end
+
+-- IsValid only (no GetFullName). For objects that are known to be real, such as a coupled car.
+function M.alive(obj)
+    if not obj then return false end
+    local ok, valid = pcall(is_valid_call, obj)
+    return ok and valid and true or false
+end
+
+-- Id of the actor a property points at, or nil. Same result as id_of(child(obj, name)) for a coupled car,
+-- without the GetFullName string that child() builds for every link on every tick.
+function M.link_id(obj, name)
+    local v = M.read(obj, name)
+    if not M.alive(v) then return nil end
+    return M.id_of(v)
 end
 
 function M.read_number(obj, name)
@@ -139,6 +159,20 @@ function M.actor_yaw(obj)
     local ok2, yaw = pcall(function() return rot.Yaw end)
     if ok2 and type(yaw) == "number" then return yaw end
     return nil
+end
+
+-- Yaw and pitch from ONE rotation read (actor_yaw + actor_pitch read the rotation twice). nil, nil if unreadable.
+function M.actor_yaw_pitch(obj)
+    local ok, rot = pcall(function() return obj:K2_GetActorRotation() end)
+    if not ok or rot == nil then
+        ok, rot = pcall(function() return obj:GetActorRotation() end)
+    end
+    if not ok or rot == nil then return nil, nil end
+    local ok1, yaw = pcall(index_of, rot, "Yaw")
+    local ok2, pitch = pcall(index_of, rot, "Pitch")
+    if not (ok1 and type(yaw) == "number") then yaw = nil end
+    if not (ok2 and type(pitch) == "number") then pitch = nil end
+    return yaw, pitch
 end
 
 -- Actor pitch in degrees (positive = nose up), from the same rotation read as actor_yaw. nil if unreadable.

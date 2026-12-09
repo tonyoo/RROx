@@ -68,6 +68,7 @@ local ok_boot, boot_err = pcall(function()
     local stall_seconds = math.max(10, math.floor(config.watchdog_stall_seconds or 10))
 
     local until_export = 0
+    local ema_dt = 0
     local last_tick = os.time()     -- wall clock of the last pulse that ran
     local last_watch = os.time()
     local ticks = 0
@@ -86,8 +87,20 @@ local ok_boot, boot_err = pcall(function()
         until_export = until_export - 1
         if ran or until_export <= 0 then
             until_export = export_every
+            local t0 = os.clock()
             local ok, err = pcall(export.tick)
             if not ok then log("tick error: " .. tostring(err)) end
+            -- XZX-32: keep the exporter's share of the game thread under export_max_duty. A smoothed export
+            -- cost of 150 ms at 15% duty means the next export waits ~1 s; a heavy world (huge trains) backs
+            -- off on its own up to export_max_interval_ms instead of hitching the game every second.
+            local dt = os.clock() - t0
+            ema_dt = ema_dt == 0 and dt or (ema_dt * 0.7 + dt * 0.3)
+            local duty = tonumber(config.export_max_duty) or 0.15
+            if duty > 0 and duty < 1 then
+                local wanted = math.ceil((ema_dt / duty) / (poll_ms / 1000))
+                local cap = math.max(export_every, math.floor((config.export_max_interval_ms or 5000) / poll_ms))
+                until_export = math.min(cap, math.max(export_every, wanted))
+            end
         end
     end
     -- Pinned so the function can never be collected while UE4SS holds a ref to it.

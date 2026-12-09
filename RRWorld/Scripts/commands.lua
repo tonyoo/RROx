@@ -919,6 +919,7 @@ return function(config, util, ipc, export)
             if not r.ok and job.cleanup then pcall(job.cleanup) end
             local id = job.id
             job = nil
+            if export.invalidate_frames then export.invalidate_frames() end
             ipc.ack(export.boot_id(), id, "rescue_car", r.ok and true or false, r.msg)
             util.log(string.format("cmd rescue_car id=%s ok=%s %s", tostring(id), tostring(r.ok and true or false), tostring(r.msg or "")))
             return true
@@ -1046,6 +1047,10 @@ return function(config, util, ipc, export)
             if not ok_run then
                 msg = success
                 success = false
+            end
+            -- XZX-32: names and respawned cars change what the export caches for plain cars
+            if (cmd == "rename_frame" or cmd == "rescue_car") and export.invalidate_frames then
+                export.invalidate_frames()
             end
             if msg ~= DEFER then
                 ipc.ack(export.boot_id(), id, cmd, success and true or false, msg)
