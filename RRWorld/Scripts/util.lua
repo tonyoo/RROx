@@ -141,6 +141,25 @@ function M.actor_yaw(obj)
     return nil
 end
 
+-- Actor pitch in degrees (positive = nose up), from the same rotation read as actor_yaw. nil if unreadable.
+function M.actor_pitch(obj)
+    local ok, rot = pcall(function() return obj:K2_GetActorRotation() end)
+    if not ok or rot == nil then
+        ok, rot = pcall(function() return obj:GetActorRotation() end)
+    end
+    if not ok or rot == nil then return nil end
+    local ok2, pitch = pcall(function() return rot.Pitch end)
+    if ok2 and type(pitch) == "number" then return pitch end
+    return nil
+end
+
+-- Optional bool: nil (omitted) when the property is missing, unlike read_bool which returns false.
+function M.read_bool_opt(obj, name)
+    local v = M.read(obj, name)
+    if type(v) == "boolean" then return v end
+    return nil
+end
+
 function M.prop_xyz(obj, name)
     return comps(M.read(obj, name))
 end

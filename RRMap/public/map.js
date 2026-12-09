@@ -1830,6 +1830,7 @@
     var brakeUi = null;     // {id, btn, train, result, busy} for the open car's brake toggle
     var uncoupleUi = null;  // {id, front, rear, result, why, busy}
     var tonnageEl = null;   // train tonnage line in the open car/loco popup
+    var physicsEl = null;   // XZX-28: grade / TE / max grade / lead lines under it
     var consistUncoupleMsg = "";
     var suppliesEl = null;  // container of the supply bars, rebuilt by refreshSelection
 
@@ -2355,6 +2356,366 @@
         else text = who + " \u00b7 " + fmtLb(total) + " (" + fmtLb(total - cargo) + " empty, " + fmtLb(cargo) + " cargo)";
         return { text: text, title: title, missing: missing === n };
     }
+    // ---- XZX-28: grade, tractive effort, max climbable grade ------------------------------------
+    // Grade = rise / run x 100 along the track under the loco. The track piece nearest the loco's x/y is
+    // taken from world_tracks.json (start, end, start_tangent, end_tangent) and treated as a cubic Hermite
+    // spline. The sign follows the direction the loco faces (its yaw), so + means uphill ahead of the loco.
+    // locopitchangle and the actor pitch (exported read-only by RRWorld) are only shown in the tooltip.
+    var N_TO_LBF = 0.2248089431;
+    var ADHESION_DRY = 0.22;
+    var ADHESION_SLIPPERY = 0.15;   // assumption for slippery track; not a game value
+    var GRADE_MAX_DIST = 1500;      // cm from the loco to the track; farther = no grade
+    var rollResistPct = 0.3;
+    try {
+        var rrSaved = parseFloat(localStorage.getItem("raillink-rolling-resistance"));
+        if (isFinite(rrSaved) && rrSaved >= 0 && rrSaved <= 5) rollResistPct = rrSaved;
+    } catch (e) {}
+
+    function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }
+    function fmtPct(v, digits) {
+        if (v == null || !isFinite(v)) return "";
+        var d = digits == null ? 1 : digits;
+        var s = (Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d);
+        if (parseFloat(s) === 0) s = (0).toFixed(d);
+        return (parseFloat(s) > 0 ? "+" : "") + s + "%";
+    }
+    function fmtLbf(v) {
+        if (v == null || !isFinite(v)) return "";
+        return Math.round(v).toLocaleString("en-US") + " lbf";
+    }
+    function hermite(p0, m0, p1, m1, t) {
+        var t2 = t * t, t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * m1;
+    }
+    function hermiteD(p0, m0, p1, m1, t) {
+        var t2 = t * t;
+        return (6 * t2 - 6 * t) * p0 + (3 * t2 - 4 * t + 1) * m0 + (-6 * t2 + 6 * t) * p1 + (3 * t2 - 2 * t) * m1;
+    }
+    function pieceGeom(tr) {
+        if (!tr || !tr.start || !tr.end) return null;
+        var p0 = tr.start, p1 = tr.end;
+        if (num(p0.x) == null || num(p1.x) == null) return null;
+        // A missing tangent means a straight piece.
+        var m0 = tr.start_tangent && num(tr.start_tangent.x) != null ? tr.start_tangent : { x: p1.x - p0.x, y: p1.y - p0.y, z: (p1.z || 0) - (p0.z || 0) };
+        var m1 = tr.end_tangent && num(tr.end_tangent.x) != null ? tr.end_tangent : m0;
+        return { p0: p0, p1: p1, m0: m0, m1: m1 };
+    }
+    function splineAt(g, t) {
+        return {
+            x: hermite(g.p0.x, g.m0.x, g.p1.x, g.m1.x, t),
+            y: hermite(g.p0.y, g.m0.y || 0, g.p1.y, g.m1.y || 0, t),
+            z: hermite(g.p0.z || 0, g.m0.z || 0, g.p1.z || 0, g.m1.z || 0, t)
+        };
+    }
+    // Closest t on the piece to (x, y), coarse sampling then bisection-free refinement.
+    function closestT(g, x, y) {
+        var best = 0, bestD = Infinity, n = 40;
+        for (var i = 0; i <= n; i++) {
+            var t = i / n, p = splineAt(g, t);
+            var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+            if (d < bestD) { bestD = d; best = t; }
+        }
+        var step = 1 / n;
+        for (var k = 0; k < 12; k++) {
+            step /= 2;
+            [best - step, best + step].forEach(function (t) {
+                if (t < 0 || t > 1) return;
+                var p = splineAt(g, t);
+                var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+                if (d < bestD) { bestD = d; best = t; }
+            });
+        }
+        return { t: best, dist: Math.sqrt(bestD) };
+    }
+    // Slope (%) of the piece at t along increasing t (start -> end).
+    function slopeAt(g, t) {
+        var dx = hermiteD(g.p0.x, g.m0.x, g.p1.x, g.m1.x, t);
+        var dy = hermiteD(g.p0.y, g.m0.y || 0, g.p1.y, g.m1.y || 0, t);
+        var dz = hermiteD(g.p0.z || 0, g.m0.z || 0, g.p1.z || 0, g.m1.z || 0, t);
+        var h = Math.sqrt(dx * dx + dy * dy);
+        if (!(h > 1e-6)) return null;
+        return { pct: 100 * dz / h, dx: dx, dy: dy };
+    }
+    function gradeForFrame(f) {
+        var out = { pct: null, why: "", track: null, dist: null, pitchPct: null, locoPitch: num(f && f.loco_pitch_angle), actorPitch: num(f && f.pitch) };
+        if (out.actorPitch != null) out.pitchPct = 100 * Math.tan(out.actorPitch * Math.PI / 180);
+        if (!f || num(f.x) == null || num(f.y) == null) { out.why = "loco position unknown"; return out; }
+        var list = (tracks && tracks.tracks) || [];
+        if (!list.length) { out.why = "no track data"; return out; }
+        var best = null;
+        for (var i = 0; i < list.length; i++) {
+            var g = pieceGeom(list[i]);
+            if (!g) continue;
+            var c = closestT(g, f.x, f.y);
+            if (!best || c.dist < best.dist) best = { dist: c.dist, t: c.t, g: g, tr: list[i] };
+        }
+        if (!best || best.dist > GRADE_MAX_DIST) { out.why = "no track near the loco"; return out; }
+        var s = slopeAt(best.g, best.t);
+        if (!s) { out.why = "track slope not readable"; return out; }
+        var pct = s.pct;
+        if (num(f.yaw) != null) {
+            var fx = Math.cos(f.yaw * Math.PI / 180), fy = Math.sin(f.yaw * Math.PI / 180);
+            if (fx * s.dx + fy * s.dy < 0) pct = -pct;
+            out.facing = true;
+        }
+        out.pct = pct;
+        out.track = best.tr;
+        out.dist = best.dist;
+        return out;
+    }
+    function gradeRow(c) {
+        // Grade under the lead loco when known, else under the first loco in the consist, else the selected car.
+        var f = c.lead || c.cars.filter(function (x) { return x.loco; })[0] || c.me;
+        var g = gradeForFrame(f);
+        var who = f && f.loco ? "loco" : "car";
+        var text = g.pct == null ? "Grade: not available (" + g.why + ")" : "Grade: " + fmtPct(g.pct) + (g.facing ? "" : " (along the track)");
+        var tip = ["Grade = rise / run x 100, from the track piece nearest the " + who + " (cubic spline from its start, end and tangents)."];
+        tip.push(g.facing ? "+ = uphill in the direction the " + who + " faces." : "Sign is along the track's start -> end.");
+        if (g.track) tip.push("Track piece " + g.track.id + " (" + (g.track.type || "?") + "), " + Math.round(g.dist) + " cm away.");
+        tip.push("Cross-check, actor pitch: " + (g.pitchPct == null ? "not exported (needs the new RRWorld build)" : fmtPct(g.pitchPct) + " (" + g.actorPitch.toFixed(2) + "\u00b0)"));
+        tip.push("Cross-check, locopitchangle: " + (g.locoPitch == null ? "not exported (needs the new RRWorld build)" : g.locoPitch.toFixed(3) + " (units unconfirmed)"));
+        return { text: text, title: tip.join("\n"), missing: g.pct == null };
+    }
+
+    // Tractive effort and max climbable grade for a consist.
+    function summarizeTraction(cars) {
+        var locos = cars.filter(function (f) { return f.loco && !f.is_tender; });
+        var teMax = 0, teMaxKnown = 0, teMissing = 0, live = 0, liveKnown = 0, driversLbf = 0, driversKnown = 0, slippery = false;
+        locos.forEach(function (f) {
+            var te = num(f.te_lbf);
+            if (te != null && te > 0) { teMax += te; teMaxKnown++; } else teMissing++;
+            var lv = num(f.te_current);
+            if (lv != null) { live += lv; liveKnown++; }
+            var d = num(f.drivers_force_n);
+            if (d != null && d > 0) { driversLbf += d * N_TO_LBF; driversKnown++; }
+        });
+        cars.forEach(function (f) { if (f.slippery === true) slippery = true; });
+        var weightLb = 0, weightMissing = 0;
+        cars.forEach(function (f) {
+            var m = num(f.mass_kg);
+            if (m != null) weightLb += m * LB_PER_KG; else weightMissing++;
+        });
+        var r = { locos: locos.length, teMax: teMax, teMaxKnown: teMaxKnown, teMissing: teMissing, live: live, liveKnown: liveKnown,
+            driversLbf: driversLbf, driversKnown: driversKnown, slippery: slippery, weightLb: weightLb, weightMissing: weightMissing };
+        if (locos.length && teMaxKnown && weightLb > 0) {
+            r.teGrade = (teMax - (rollResistPct / 100) * weightLb) / weightLb * 100;
+            if (driversKnown === locos.length) {
+                var mu = slippery ? ADHESION_SLIPPERY : ADHESION_DRY;
+                r.adhGrade = (mu * driversLbf - (rollResistPct / 100) * weightLb) / weightLb * 100;
+                r.mu = mu;
+            }
+            r.maxGrade = r.adhGrade != null ? Math.min(r.teGrade, r.adhGrade) : r.teGrade;
+            r.limitedBy = r.adhGrade != null && r.adhGrade < r.teGrade ? "adhesion" : "tractive effort";
+        }
+        return r;
+    }
+    function teRow(r) {
+        if (!r.locos) return null;
+        var text, missing = false;
+        if (!r.teMaxKnown) { text = "TE: missing (needs the new RRWorld build)"; missing = true; }
+        else {
+            text = "TE: " + fmtLbf(r.teMax) + " max";
+            if (r.liveKnown) text += " (live " + Math.round(r.live).toLocaleString("en-US") + ", units unconfirmed)";
+            if (r.teMissing) text += " \u00b7 TE missing for " + r.teMissing + " of " + r.locos + " locos";
+        }
+        var tip = ["Max TE = sum of tractiveeffort_lbf of the locos in this train (tenders not counted). Assumed to be in lbf (name of the property); not yet checked in game.",
+            "Live = sum of currenttractiveeffort; its units are unconfirmed, so it is shown as exported."];
+        return { text: text, title: tip.join("\n"), missing: missing };
+    }
+    function maxGradeRow(r) {
+        if (!r.locos) return null;
+        var text, missing = false;
+        if (!r.teMaxKnown) { text = "Max grade: TE missing"; missing = true; }
+        else if (!(r.weightLb > 0)) { text = "Max grade: train weight not readable"; missing = true; }
+        else {
+            text = "Max grade \u2248 " + fmtPct(Math.max(0, r.maxGrade)).replace(/^\+/, "") + " (limited by " + r.limitedBy + ")";
+            if (r.teMissing) text += " \u00b7 partial: TE missing for " + r.teMissing + " loco" + (r.teMissing === 1 ? "" : "s");
+            if (r.weightMissing) text += " \u00b7 weight missing for " + r.weightMissing + " car" + (r.weightMissing === 1 ? "" : "s");
+        }
+        var tip = ["Max grade % \u2248 (sum of loco TE - rolling resistance) / train weight x 100.",
+            "TE: " + (r.teMaxKnown ? fmtLbf(r.teMax) : "missing") + " \u00b7 train weight (incl. tenders and cargo): " + Math.round(r.weightLb).toLocaleString("en-US") + " lb",
+            "Rolling resistance: " + rollResistPct + "% of the train weight (Settings)."];
+        if (r.teGrade != null) tip.push("TE-limited: " + fmtPct(r.teGrade));
+        if (r.adhGrade != null) tip.push("Adhesion-limited: " + fmtPct(r.adhGrade) + " (adhesion " + r.mu + (r.slippery ? ", slippery track" : "") + " x " + Math.round(r.driversLbf).toLocaleString("en-US") + " lbf on the drivers)");
+        else if (r.teMaxKnown) tip.push("Adhesion-limited: driver weight not exported (needs the new RRWorld build).");
+        tip.push("Curves and the physics difficulty setting are not included; treat it as an estimate.");
+        return { text: text, title: tip.join("\n"), missing: missing };
+    }
+
+    // ---- XZX-28: train ordering, lead loco = the loco a player was most recently in -----------------
+    // Last loco per player: players[].loco_id (ASCharacter.PossessedLocomotive) or a loco whose
+    // current_player (AFramecar.CurrentPlayer) is the player's name. Remembered in localStorage so it
+    // survives leaving the loco and reloading the page. Several players: the most recent observation wins.
+    var LAST_LOCO_KEY = "raillink-last-loco";
+    var lastLocoByPlayer = {};
+    try { lastLocoByPlayer = JSON.parse(localStorage.getItem(LAST_LOCO_KEY) || "{}") || {}; } catch (e) { lastLocoByPlayer = {}; }
+    var lastLocoSeq = 0;
+    Object.keys(lastLocoByPlayer).forEach(function (k) { lastLocoSeq = Math.max(lastLocoSeq, lastLocoByPlayer[k].seq || 0); });
+
+    function saveLastLoco() {
+        try { localStorage.setItem(LAST_LOCO_KEY, JSON.stringify(lastLocoByPlayer)); } catch (e) {}
+    }
+    function noteOccupied(playerKey, playerName, locoId) {
+        var cur = lastLocoByPlayer[playerKey];
+        if (cur && cur.locoId === locoId && cur.present) { cur.name = playerName || cur.name; return; }
+        lastLocoSeq++;
+        lastLocoByPlayer[playerKey] = { locoId: locoId, name: playerName || playerKey, seq: lastLocoSeq, present: true };
+    }
+    function updateLastLoco(w) {
+        if (!w) return;
+        var frames = w.frames || [];
+        var locoById = {};
+        frames.forEach(function (f) { if (f.loco) locoById[f.id] = f; });
+        var seenNow = {};
+        function occupy(key, name, locoId) {
+            if (seenNow[key]) return;
+            seenNow[key] = true;
+            noteOccupied(key, name, locoId);
+        }
+        (w.players || []).forEach(function (p) {
+            var key = p.name ? "name:" + p.name : "id:" + p.id;
+            var locoId = null;
+            if (p.loco_id && locoById[p.loco_id]) locoId = p.loco_id;
+            if (!locoId && p.name) {
+                for (var i = 0; i < frames.length; i++) {
+                    if (frames[i].loco && frames[i].current_player && frames[i].current_player === p.name) { locoId = frames[i].id; break; }
+                }
+            }
+            if (locoId) occupy(key, p.name, locoId);
+        });
+        // Locos that name a player even if that player is not in the players list.
+        frames.forEach(function (f) {
+            if (f.loco && f.current_player) occupy("name:" + f.current_player, f.current_player, f.id);
+        });
+        var changed = Object.keys(seenNow).length > 0;
+        Object.keys(lastLocoByPlayer).forEach(function (k) {
+            var e = lastLocoByPlayer[k];
+            if (e.present && !seenNow[k]) { e.present = false; changed = true; }
+        });
+        if (changed) saveLastLoco();
+    }
+    // Most recent remembered loco that is in this consist. Returns { loco, player } or null.
+    function lastOccupiedLoco(cars) {
+        var ids = {};
+        cars.forEach(function (f) { if (f.loco) ids[f.id] = f; });
+        var best = null;
+        Object.keys(lastLocoByPlayer).forEach(function (k) {
+            var e = lastLocoByPlayer[k];
+            if (!e || !ids[e.locoId]) return;
+            // A player still in the loco beats one who has left; then the most recent.
+            var better = !best || (e.present && !best.present) || (!!e.present === !!best.present && e.seq > best.seq);
+            if (better) best = { seq: e.seq, present: !!e.present, loco: ids[e.locoId], player: e.name || k.replace(/^name:/, "") };
+        });
+        return best;
+    }
+    function otherEnd(car, fromId) {
+        if (car.coupled_front === fromId) return car.coupled_rear;
+        if (car.coupled_rear === fromId) return car.coupled_front;
+        return null;
+    }
+    // Walk from `start` through link `firstId` without going back.
+    function walkFrom(start, firstId, byId) {
+        var out = [], prev = start.id, id = firstId, seen = {};
+        seen[start.id] = true;
+        while (id && byId[id] && !seen[id] && out.length < 120) {
+            var cur = byId[id];
+            seen[cur.id] = true;
+            out.push(cur);
+            var next = otherEnd(cur, prev);
+            prev = cur.id;
+            id = next;
+        }
+        return out;
+    }
+    function isLocoEnd(f) { return !!(f && f.loco && !f.is_tender); }
+    // Angle between the car's facing (yaw) and the direction to a neighbour, degrees 0..180.
+    function facingAngle(car, neighbour) {
+        if (!car || !neighbour || num(car.yaw) == null) return null;
+        var dx = neighbour.x - car.x, dy = neighbour.y - car.y;
+        if (!isFinite(dx) || !isFinite(dy) || (dx === 0 && dy === 0)) return null;
+        var a = Math.atan2(dy, dx) * 180 / Math.PI - car.yaw;
+        a = ((a % 360) + 360) % 360;
+        return a > 180 ? 360 - a : a;
+    }
+    // Does the car's front point outward (away from the train)? Uses the neighbour on its rear side, or the front side.
+    function frontPointsOutward(endCar, inwardNeighbour) {
+        var ang = facingAngle(endCar, inwardNeighbour);
+        if (ang == null) return null;
+        // neighbour is inward; outward means facing away from it: angle > 90
+        return ang > 90;
+    }
+    // Order the consist front-to-back. c = consistOf(...) result before ordering.
+    function orderConsist(c, byId) {
+        var cars = c.cars;
+        var res = { cars: cars, frontEnd: c.frontEnd, rearEnd: c.rearEnd, lead: null, leadPlayer: null, reason: "unchanged" };
+        if (cars.length < 2) return res;
+        function orientFromLead(lead) {
+            // Beyond the lead's front coupler -> left/front; lead; beyond its rear coupler.
+            var frontChain = lead.coupled_front ? walkFrom(lead, lead.coupled_front, byId) : [];
+            var rearChain = lead.coupled_rear ? walkFrom(lead, lead.coupled_rear, byId) : [];
+            return frontChain.slice().reverse().concat([lead]).concat(rearChain);
+        }
+        function flip(r) {
+            r.cars = r.cars.slice().reverse();
+            var t = r.frontEnd; r.frontEnd = r.rearEnd; r.rearEnd = t;
+        }
+        var occ = lastOccupiedLoco(cars);
+        if (occ) {
+            res.cars = orientFromLead(occ.loco);
+            res.lead = occ.loco;
+            res.leadPlayer = occ.player;
+            res.reason = "last occupied";
+            return res;
+        }
+        var locos = cars.filter(isLocoEnd);
+        if (!locos.length) { res.reason = "no loco"; return res; }
+        var left = cars[0], right = cars[cars.length - 1];
+        var lL = isLocoEnd(left), rL = isLocoEnd(right);
+        if (lL && !rL) { res.lead = left; res.reason = "engine end"; return res; }
+        if (!lL && rL) { flip(res); res.lead = right; res.reason = "engine end"; return res; }
+        if (lL && rL) {
+            // Both ends have a loco: the lead is the end loco whose front points outward. If both or neither do,
+            // use reverser / speed sign; otherwise keep the current order.
+            var leftOut = frontPointsOutward(left, cars[1]);
+            var rightOut = frontPointsOutward(right, cars[cars.length - 2]);
+            var pick = null;
+            if (leftOut === true && rightOut !== true) pick = "left";
+            else if (rightOut === true && leftOut !== true) pick = "right";
+            if (!pick) {
+                var score = function (f) {
+                    var s = 0;
+                    if (num(f.reverser) != null && f.reverser !== 0) s += f.reverser > 0 ? 1 : -1;
+                    return s;
+                };
+                var sl = score(left), sr = score(right);
+                if (sl > sr) pick = "left"; else if (sr > sl) pick = "right";
+            }
+            if (pick === "right") { flip(res); res.lead = right; }
+            else res.lead = left;
+            res.reason = "both ends have a loco";
+            return res;
+        }
+        // Loco only in the middle: the end nearer to a loco goes left.
+        var firstIdx = -1, lastIdx = -1;
+        cars.forEach(function (f, i) { if (isLocoEnd(f)) { if (firstIdx < 0) firstIdx = i; lastIdx = i; } });
+        var distLeft = firstIdx, distRight = cars.length - 1 - lastIdx;
+        if (distRight < distLeft) { flip(res); res.lead = locos[locos.length - 1]; }
+        else res.lead = locos[0];
+        res.reason = "loco in the middle";
+        return res;
+    }
+    function orderNote(c) {
+        if (c.reason === "last occupied") return "front of the train (lead loco's front) is on the left";
+        if (c.reason === "engine end" || c.reason === "both ends have a loco" || c.reason === "loco in the middle") return "engine end is on the left";
+        return "front of the selected car is on the left";
+    }
+    function leadText(o) {
+        if (!o.lead) return "";
+        var name = frameTitle(o.lead);
+        if (o.reason === "last occupied") return "lead: " + name + " (last driven by " + (o.leadPlayer || "a player") + ")";
+        return "lead: " + name;
+    }
+
     function uncoupleWhy() {
         if (!canCommand()) {
             return world && world.host === false
@@ -2381,9 +2742,34 @@
             uncoupleUi.why.hidden = !why;
         }
     }
+    function physicsRows(c) {
+        var rows = [];
+        rows.push(gradeRow(c));
+        var r = summarizeTraction(c.cars);
+        var te = teRow(r);
+        if (te) rows.push(te);
+        var mg = maxGradeRow(r);
+        if (mg) rows.push(mg);
+        var lt = leadText(c);
+        if (lt) rows.push({ text: lt, title: c.reason === "last occupied" ? "The lead loco is the loco in this train that a player was most recently in. Front to back follows that loco's own front coupler." : "No player has been seen in a loco of this train, so the engine end is used.", missing: false, lead: true });
+        return rows;
+    }
+    function fillPhysics(el, c) {
+        if (!el) return;
+        el.textContent = "";
+        physicsRows(c).forEach(function (row) {
+            var d = document.createElement("div");
+            d.className = "physics-row" + (row.missing ? " missing" : "") + (row.lead ? " lead" : "");
+            d.textContent = row.text;
+            d.title = row.title;
+            el.appendChild(d);
+        });
+    }
     function paintTonnage(item) {
         if (!tonnageEl) return;
-        var t = summarizeTonnage(consistOf(item).cars);
+        var c = consistOf(item);
+        var t = summarizeTonnage(c.cars);
+        fillPhysics(physicsEl, c);
         tonnageEl.textContent = t.text;
         tonnageEl.title = t.title;
         tonnageEl.className = "train-tonnage" + (t.missing ? " missing" : "");
@@ -2393,6 +2779,10 @@
         el.className = "train-tonnage";
         panelBody.appendChild(el);
         tonnageEl = el;
+        var box = document.createElement("div");
+        box.className = "train-physics";
+        panelBody.appendChild(box);
+        physicsEl = box;
         paintTonnage(item);
     }
     function addUncoupleBox(item) {
@@ -3101,7 +3491,15 @@
         seen[me.id] = true;
         var front = walkConsist(me, me.coupled_front, byId, seen);
         var rear = walkConsist(me, me.coupled_rear, byId, seen);
-        return { cars: front.cars.slice().reverse().concat([me]).concat(rear.cars), frontEnd: front.end, rearEnd: rear.end, me: me };
+        var c = { cars: front.cars.slice().reverse().concat([me]).concat(rear.cars), frontEnd: front.end, rearEnd: rear.end, me: me };
+        var o = orderConsist(c, byId);
+        c.cars = o.cars;
+        c.frontEnd = o.frontEnd;
+        c.rearEnd = o.rearEnd;
+        c.lead = o.lead;
+        c.leadPlayer = o.leadPlayer;
+        c.reason = o.reason;
+        return c;
     }
     var END_TEXT = {
         open: "\u22a3 uncoupled",
@@ -3123,8 +3521,8 @@
         if (uiHeld()) return;
         var c = consistOf(live);
         var csig = live.id + "\u0001" + c.frontEnd + c.rearEnd + "\u0001" + c.cars.map(function (f) {
-            return f.id + "|" + frameName(f, "") + "|" + labelOf(f.number) + "|" + Math.round(brakeFrac(f) * 100) + "|" + carLoadFrac(f) + "|" + f.freight_type + "|" + f.mass_kg + "|" + f.freight_mass_kg + "|" + f.coupled_front + "|" + f.coupled_rear;
-        }).join("\u0002") + "\u0001" + consistUncoupleMsg;
+            return f.id + "|" + frameName(f, "") + "|" + labelOf(f.number) + "|" + Math.round(brakeFrac(f) * 100) + "|" + carLoadFrac(f) + "|" + f.freight_type + "|" + f.mass_kg + "|" + f.freight_mass_kg + "|" + f.coupled_front + "|" + f.coupled_rear + "|" + f.te_lbf + "|" + f.te_current + "|" + f.drivers_force_n + "|" + f.slippery + "|" + f.pitch + "|" + f.loco_pitch_angle;
+        }).join("\u0002") + "\u0001" + consistUncoupleMsg + "\u0001" + (c.lead ? c.lead.id : "") + c.reason + "\u0001" + rollResistPct + "\u0001" + trackKey;
         if (csig === consistSig && !consistEl.hidden && consistEl.children && consistEl.children.length) return;
         consistSig = csig;
         consistEl.textContent = "";
@@ -3135,13 +3533,17 @@
         var tons = summarizeTonnage(c.cars);
         var line = document.createElement("div");
         if (c.cars.length === 1) line.textContent = "Not coupled to anything";
-        else line.textContent = "Train: " + c.cars.length + " frames (" + locos + " loco" + (locos === 1 ? "" : "s") + ")" + (braked ? " \u00b7 " + braked + " braked" : "") + " \u00b7 front of the selected car is on the left";
+        else line.textContent = "Train: " + c.cars.length + " frames (" + locos + " loco" + (locos === 1 ? "" : "s") + ")" + (braked ? " \u00b7 " + braked + " braked" : "") + " \u00b7 " + orderNote(c);
         head.appendChild(line);
         var tline = document.createElement("div");
         tline.className = "consist-tonnage" + (tons.missing ? " missing" : "");
         tline.textContent = tons.text;
         tline.title = tons.title;
         head.appendChild(tline);
+        var phys = document.createElement("div");
+        phys.className = "consist-physics";
+        fillPhysics(phys, c);
+        head.appendChild(phys);
         var urow = document.createElement("div");
         urow.className = "consist-uncouple";
         var uwhy = uncoupleWhy();
@@ -3203,7 +3605,7 @@
             var chip = document.createElement("button");
             chip.type = "button";
             var bf = brakeFrac(f);
-            chip.className = "chip" + (f.id === live.id ? " sel" : "") + (f.loco ? " loco" : "") + (bf >= 0.01 ? " braked" : "");
+            chip.className = "chip" + (f.id === live.id ? " sel" : "") + (f.loco ? " loco" : "") + (bf >= 0.01 ? " braked" : "") + (c.lead && f.id === c.lead.id ? " lead" : "");
             var sw = document.createElement("i");
             sw.className = "swatch";
             sw.style.background = f.loco ? colors.locos : carBaseColor(f);
@@ -3215,6 +3617,12 @@
             t.textContent = (nm.length > 16 ? nm.slice(0, 15) + "\u2026" : nm) + (num && nm.indexOf(num) < 0 ? " " + num : "");
             chip.appendChild(sw);
             chip.appendChild(t);
+            if (c.lead && f.id === c.lead.id) {
+                var lm = document.createElement("span");
+                lm.className = "lead-mark";
+                lm.textContent = "\u25b2 lead";
+                chip.appendChild(lm);
+            }
             if (bf >= 0.01) chip.style.borderBottomColor = "rgba(" + BRAKE_RGB.join(",") + "," + Math.max(0.35, bf).toFixed(2) + ")";
             chip.title = frameTitle(f) + " \u00b7 " + prettyType(f) + (f.freight_type && f.freight_type !== "None" ? " \u00b7 " + freightLabel(f.freight_type) + " " + fmtAmt(f.freight_amount) : "") + " \u00b7 " + brakeText(f);
             chip.addEventListener("click", function () {
@@ -3330,6 +3738,7 @@
             failSince = 0;
             waitReason = "ok";
             world = body;
+            try { updateLastLoco(body); } catch (e) {}
             if (!body.in_menu && !body.grace) lastLive = body;
             if (world.level && tracks && tracks.level && tracks.level !== world.level) {
                 tracks = null;
@@ -3582,6 +3991,19 @@
         });
     }
 
+    var rrInput = document.getElementById("rolling-resistance");
+    if (rrInput) {
+        rrInput.value = String(rollResistPct);
+        rrInput.addEventListener("change", function () {
+            var v = parseFloat(rrInput.value);
+            if (!isFinite(v) || v < 0 || v > 5) { rrInput.value = String(rollResistPct); return; }
+            rollResistPct = v;
+            try { localStorage.setItem("raillink-rolling-resistance", String(v)); } catch (e) {}
+            consistSig = "";
+            try { renderConsist(); } catch (e) {}
+            if (selection && selection.id) { var lf = frameById(selection.id); if (lf) paintTonnage(lf); }
+        });
+    }
     var iconSelect = document.getElementById("icon-set");
     if (iconSelect) {
         iconSelect.value = iconChoice;

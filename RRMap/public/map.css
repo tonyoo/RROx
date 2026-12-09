@@ -439,3 +439,11 @@ button.danger { background: #8a2a20; border-color: #c0392b; color: #fff; }
 .consist-uncouple { margin-top: 4px; }
 .consist-uncouple button { font-size: 12px; }
 .uncouple-result, .consist-uncouple-msg { margin: 4px 0 0; }
+
+/* XZX-28: grade / TE / max grade / lead */
+.train-physics, .consist-physics { font-size: 12px; margin: 2px 0 4px; }
+.physics-row { margin: 1px 0; }
+.physics-row.missing { color: var(--muted); }
+.physics-row.lead { font-weight: 600; }
+.chip.lead { outline: 2px solid #f2c14e; outline-offset: 1px; }
+.chip .lead-mark { font-size: 10px; color: #f2c14e; margin-left: 4px; white-space: nowrap; }

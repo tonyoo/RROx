@@ -212,6 +212,9 @@ return function(config, util, ipc)
             { "x", x }, { "y", y }, { "z", z },
             { "yaw", yaw },
         }
+        -- XZX-28: the loco this player is driving/riding (ASCharacter.PossessedLocomotive), read-only.
+        local pl = util.child(obj, "PossessedLocomotive")
+        if pl then row[#row + 1] = { "loco_id", util.id_of(pl) } end
         if config.export_player_money then
             row[#row + 1] = { "money", util.read_number(obj, "PlayerMoney") }
             row[#row + 1] = { "xp", util.read_number(obj, "PlayerXp") }
@@ -224,6 +227,26 @@ return function(config, util, ipc)
         local other = util.child(obj, prop)
         if not other then return nil end
         return util.id_of(other)
+    end
+
+    -- XZX-28: read-only physics properties (no RPCs). Missing properties are left out.
+    local function add_kv(row, key, value)
+        if value ~= nil then row.kvs[#row.kvs + 1] = { key, value } end
+    end
+
+    local function add_optional(row, obj)
+        add_kv(row, "pitch", util.actor_pitch(obj))
+        add_kv(row, "loco_pitch_angle", util.read_number(obj, "locopitchangle"))
+        if util.read_bool(obj, "bIsLoco") then
+            add_kv(row, "te_lbf", util.read_number(obj, "tractiveeffort_lbf"))
+            add_kv(row, "te_current", util.read_number(obj, "currenttractiveeffort"))
+            add_kv(row, "te_spec", util.read_number(obj, "TractiveEffort"))
+            add_kv(row, "drivers_force_n", util.read_number(obj, "WeightForceOnDriversNewton"))
+            add_kv(row, "wheel_slip", util.read_bool_opt(obj, "bWheelSlip"))
+            add_kv(row, "slippery", util.read_bool_opt(obj, "bSlipperyTrack"))
+            local who = util.read_text(obj, "CurrentPlayer")
+            if who ~= "" then add_kv(row, "current_player", who) end
+        end
     end
 
     local function export_frame(obj)
@@ -250,7 +273,7 @@ return function(config, util, ipc)
         if reverser == nil then reverser = util.read_number(obj, "ReverserInput") end
         local brake_v = brake and util.read_number(brake, "BrakeValue") or util.read_number(obj, "BrakeInput")
         local ftype = freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil
-        return util.omap({
+        local row = util.omap({
             { "id", id },
             { "name", util.read_text(obj, "FrameName") },
             { "number", util.read_text(obj, "FrameNumber") },
@@ -301,6 +324,8 @@ return function(config, util, ipc)
             { "coupled_front", frame_link(obj, "CoupledCarFront") },
             { "coupled_rear", frame_link(obj, "CoupledCarRear") },
         })
+        add_optional(row, obj)
+        return row
     end
 
     local function is_switch(obj)

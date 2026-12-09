@@ -26,6 +26,8 @@ It is an unofficial fan project and is not affiliated with the developers of Rai
 - **Uncouple** the front or rear of a car from the map.
 - **Train tonnage:** car count, loco count and total weight of a coupled train in pounds (lb), split into empty and cargo weight when the game reports both.
 - **Stuck-car rescue** (off by default): uncouple a car, then put it back on the nearest track, on the first track, or delete and respawn it.
+- **Grade, tractive effort and max grade:** the slope under the loco, the engines' tractive effort (max and live) and the steepest grade the train can climb with its current load.
+- **Lead loco first:** the coupling bar lists the train from the loco a player was most recently in, oriented by that loco's facing (if it faces into the train, the cars come first and the loco last).
 
 **Names and more**
 - Give cars and locos your own names on the map, or rename them in the game.
