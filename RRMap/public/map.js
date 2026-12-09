@@ -2482,8 +2482,13 @@
         var locos = cars.filter(function (f) { return f.loco && !f.is_tender; });
         var teMax = 0, teMaxKnown = 0, teMissing = 0, live = 0, liveKnown = 0, driversLbf = 0, driversKnown = 0, slippery = false;
         locos.forEach(function (f) {
-            var te = num(f.te_lbf);
-            if (te != null && te > 0) { teMax += te; teMaxKnown++; } else teMissing++;
+            // Rated TE: AFramecar.TractiveEffort (te_spec) is in newtons and matches the game's published
+            // lbf figures (shay 26,231 N = 5,897 lbf, Porter 12,767 N = 2,870 lbf, mosca 38,308 N = 8,612 lbf).
+            // tractiveeffort_lbf (te_lbf) is exported as 0 in the live game, so it is only a fallback.
+            var spec = num(f.te_spec);
+            var te = spec != null && spec > 0 ? spec * N_TO_LBF : null;
+            if (te == null) { var raw = num(f.te_lbf); if (raw != null && raw > 0) te = raw; }
+            if (te != null) { teMax += te; teMaxKnown++; } else teMissing++;
             var lv = num(f.te_current);
             if (lv != null) { live += lv; liveKnown++; }
             var d = num(f.drivers_force_n);
@@ -2518,7 +2523,7 @@
             if (r.liveKnown) text += " (live " + Math.round(r.live).toLocaleString("en-US") + ", units unconfirmed)";
             if (r.teMissing) text += " \u00b7 TE missing for " + r.teMissing + " of " + r.locos + " locos";
         }
-        var tip = ["Max TE = sum of tractiveeffort_lbf of the locos in this train (tenders not counted). Assumed to be in lbf (name of the property); not yet checked in game.",
+        var tip = ["Max TE = sum of the rated tractive effort of the locos in this train (tenders not counted): TractiveEffort (exported as te_spec, in newtons) x 0.2248 = lbf. Falls back to tractiveeffort_lbf if te_spec is missing.",
             "Live = sum of currenttractiveeffort; its units are unconfirmed, so it is shown as exported."];
         return { text: text, title: tip.join("\n"), missing: missing };
     }

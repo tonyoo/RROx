@@ -256,6 +256,12 @@ Flicker fix (2026-12-06, client only, no server.js change): the page used to set
 - Token: 24 random bytes (base64url). GET `/invite/<token>` only shows a button (link previews would otherwise burn it); the POST redeems, burns the token and sets the cookie. Tokens and sessions are in memory only, so a restart kills them all (Anthony asked for this). Limits: 20 open links, 20 sessions, 15 bad redeems per IP per 10 min (429). Revoking a session closes its SSE stream.
 - Verified without the game: 46 HTTP checks on a scratch server (port 4742, temp bridge, no game commands; `/api/command` was never POSTed). Not tried: a real outside friend, router forwarding, Windows Firewall (checklist 73-82).
 
+## TE missing on the live map (XZX-28 fix, 2026-12-09)
+
+- Live snapshot (game started 2:12 AM, after the XZX-28 Lua install): every loco exports `te_lbf` = 0 and `te_current` = 0, but `te_spec` (`AFramecar.TractiveEffort`, int32) = shay 26231, Porter 12767, mosca 38308. These are newtons: x 0.2248 = 5,897 / 2,870 / 8,612 lbf, matching the published 5,896 / 2,870 / 8,611 lbf.
+- The map required `te_lbf` > 0, so it showed "TE: missing". Fix (map.js only): rated TE = `te_spec` x N_TO_LBF, falling back to `te_lbf` > 0. No Lua change, no game restart needed.
+- Lead loco: the live snapshot has no `players[].loco_id` and no loco `current_player` (player PsyDuck, class BP_Player_Conductor_C). Not confirmed whether the player was in a loco. Other candidates in the SDK: `ASCharacter.AttachedFrame`, `ASCharacter.FramecarWithCamera`, `AFramecar.LocalTrainDriver`.
+
 ## Lua layout
 
 `RRWorld\Scripts\`: `config.lua`, `util.lua`, `ipc.lua`, `export.lua`, `commands.lua`, `main.lua`. Loaded from `Scripts\main.lua`. The live tick is 100 ms. World export is every 10 polls, or immediately after a command. Tracks every 15 s. Log line for a good boot: `ready: phase 2 commands`.
