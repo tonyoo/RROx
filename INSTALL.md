@@ -46,7 +46,15 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 - **Start or restart:** double-click `RRMap\map.bat`. It first runs `kill_map.bat /nopause` (stops an old map server and hub if they are running), starts the hub in the same window, opens http://127.0.0.1:4732/ and runs `node server.js`. Close the window to stop both. Node.js must be installed.
 - **Stop only:** double-click `RRMap\kill_map.bat`. It stops only the node processes that run this folder's `server.js` or `hub.js`, or own `127.0.0.1:4732` / `127.0.0.1:4733`, never other node programs or non-node programs. It prints what it killed (or `no map server running` / `no hub running`) and whether ports 4732 and 4733 are free. It pauses at the end; `kill_map.bat /nopause` does not.
 - **After an update:** HTML, CSS or JS changes need only Ctrl+F5 in the browser. A `server.js` change needs `map.bat` again (it restarts the server itself). A Lua change needs a game restart.
-- The server binds `127.0.0.1` only. Writes (`/api/command`, `/api/names`) need a loopback Host/Origin and a JSON body.
+- The server binds `127.0.0.1` only unless you turn on remote access (see "Sharing the map"). Writes (`/api/command`, `/api/names`) need a loopback Host/Origin and a JSON body, or a **full** invite session.
+
+### Sharing the map
+
+Invite links let a friend open the map. They are **off by default**: with nothing set, the map listens on 127.0.0.1 only. To turn them on, put `{"remote": true}` in `RRMap\rrmap.json` (next to `RailLink.exe` in the packaged copy) and restart the map; it then listens on all addresses. Click **Share** in the top bar (only you see it, on this PC) to make a **view** link (map and live data only) or a **full** link (same permissions as you, including every train command). Each link works once: opening it swaps it for a browser session. Links and sessions live in memory only, so **every map restart kills them all and you must send new links**.
+
+**Forward TCP 4732 on your router to this PC and allow it in Windows Firewall.** Do not forward 4733 (the hub stays on this PC). The Share panel builds the link with your public IP (detected, or `"public_host"` / `"public_port"` in `rrmap.json`); a home IP can change, so make new links if it does. The connection is plain HTTP.
+
+> **Warning:** a full link can run commands in your game as host until you revoke it in the Share panel or restart the map.
 
 ### Top bar and Settings
 

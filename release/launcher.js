@@ -5,7 +5,8 @@
 //   RailLink.exe --restart    stop the running map server and hub (this exe or the old node ones), then start
 //   RailLink.exe --stop       stop them and exit
 //   --no-browser             do not open the browser
-// Binds 127.0.0.1 only. Never launches the game. Env overrides: RRMAP_PORT, RRHUB_PORT, RRMAP_BRIDGE.
+// Binds 127.0.0.1 only, unless rrmap.json {"remote": true} turns on invite links (XZX-29); the hub never leaves 127.0.0.1.
+// Never launches the game. Env overrides: RRMAP_PORT, RRHUB_PORT, RRMAP_BRIDGE.
 "use strict";
 const path = require("path");
 const fs = require("fs");

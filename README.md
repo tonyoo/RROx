@@ -39,7 +39,7 @@ It is an unofficial fan project and is not affiliated with the developers of Rai
 RailLink has two parts:
 
 1. **RRWorld**, a UE4SS Lua mod that runs inside the game. It writes a snapshot of the world about once a second and carries out the commands you send from the map.
-2. **The RailLink map program** (`RailLink.exe`), a small local web server. It reads those snapshots and serves the map at **http://127.0.0.1:4732/**. It only listens on your own PC (127.0.0.1); nothing is shared on your network or the internet.
+2. **The RailLink map program** (`RailLink.exe`), a small local web server. It reads those snapshots and serves the map at **http://127.0.0.1:4732/**. By default it only listens on your own PC (127.0.0.1). You can optionally turn on one-time invite links for friends (see [Sharing the map](#sharing-the-map)).
 
 The map never starts or stops the game.
 
@@ -71,6 +71,14 @@ The installer and `RailLink.exe` are not code-signed, so Windows SmartScreen may
 4. Close the RailLink window, or use **Stop RailLink Map**, to stop it.
 
 Settings for the mod are in `ue4ss\Mods\RRWorld\Scripts\config.lua` in the game folder. Restart the game after changing them.
+
+## Sharing the map
+
+Invite links let a friend open the map. They are **off by default**: with nothing set, the map listens on 127.0.0.1 only. To turn them on, put `{"remote": true}` in `RRMap\rrmap.json` (next to `RailLink.exe` in the packaged copy) and restart the map; it then listens on all addresses. Click **Share** in the top bar (only you see it, on this PC) to make a **view** link (map and live data only) or a **full** link (same permissions as you, including every train command). Each link works once: opening it swaps it for a browser session. Links and sessions live in memory only, so **every map restart kills them all and you must send new links**.
+
+**Forward TCP 4732 on your router to this PC and allow it in Windows Firewall.** Do not forward 4733 (the hub stays on this PC). The Share panel builds the link with your public IP (detected, or `"public_host"` / `"public_port"` in `rrmap.json`); a home IP can change, so make new links if it does. The connection is plain HTTP.
+
+> **Warning:** a full link can run commands in your game as host until you revoke it in the Share panel or restart the map.
 
 ## Safety notes
 

@@ -1,5 +1,6 @@
 // Local map for RailLink. Reads the bridge files and appends inbox lines.
-// Binds 127.0.0.1 only. Does not launch the game.
+// Binds 127.0.0.1 only unless remote access is turned on (XZX-29: rrmap.json {"remote": true} or RRMAP_REMOTE=1),
+// and then only people holding a one-time invite link (view or full) get in. Does not launch the game.
 // Phase 5: when the localhost hub (hub.js) is running and ipc is "auto" or "hub", world pushes,
 // and commands go through it; otherwise (or the moment it stops answering) the file bridge is used.
 // Phase 6: the bridge folder is watched (fs.watch + 1 s poll) and changes are pushed to the page
@@ -10,7 +11,6 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
-const HOST = "127.0.0.1";
 const PORT = Number(process.env.RRMAP_PORT || 4732);
 // RRMAP_ROOT is set by the packaged RailLink.exe (release/launcher.js) to the folder next to the exe.
 const ROOT = process.env.RRMAP_ROOT || __dirname;
@@ -21,6 +21,7 @@ const REPO = path.resolve(ROOT, "..");
 const bridge = require("./bridge")(BRIDGE);
 const { readSnapshot, readEvents, buildCommand, appendCommand } = bridge;
 const { HubClient } = require("./hubclient");
+const { createShare, invitePage, noAccessPage, httpError } = require("./share");
 
 // ipc mode: "auto" (hub if it is running, files otherwise), "files" (never use the hub; the panic
 // switch), or "hub" (prefer the hub; still falls back to files when it is down so the map keeps working).
@@ -34,6 +35,18 @@ function readSettings() {
     }
 }
 const SETTINGS = readSettings();
+// Remote access is opt-in. Off: bind 127.0.0.1 and nothing else can connect. On: bind 0.0.0.0 and every
+// non-localhost request needs a session from an invite link.
+const REMOTE = process.env.RRMAP_REMOTE === "1" || SETTINGS.remote === true;
+const HOST = REMOTE ? "0.0.0.0" : "127.0.0.1";
+const share = createShare({
+    remote: REMOTE,
+    port: PORT,
+    publicHost: process.env.RRMAP_PUBLIC_HOST || SETTINGS.public_host,
+    publicPort: process.env.RRMAP_PUBLIC_PORT || SETTINGS.public_port,
+    linkTtlHours: SETTINGS.invite_ttl_hours,
+    log: function (m) { console.log("share: " + m); },
+});
 const IPC = (function () {
     const v = String(process.env.RRMAP_IPC || SETTINGS.ipc || "auto").toLowerCase();
     return v === "files" || v === "hub" ? v : "auto";
@@ -86,6 +99,16 @@ function checkLocalWrite(req) {
     if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) throw new Error("bad host");
     const origin = req.headers.origin;
     if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(origin))) throw new Error("bad origin");
+    if (!/^application\/json\b/i.test(String(req.headers["content-type"] || ""))) throw new Error("content-type must be application/json");
+}
+
+// Writes from the host page (localhost) keep the loopback checks above. A remote writer needs a "full" session,
+// a same-origin Origin if one is sent, and a JSON content type (the cookie is also SameSite=Strict).
+function checkWrite(req, auth) {
+    if (auth.local) return checkLocalWrite(req);
+    if (auth.kind !== "full") throw httpError(403, "this link is view only");
+    const origin = req.headers.origin;
+    if (origin && String(origin).toLowerCase() !== "http://" + String(req.headers.host || "").toLowerCase()) throw httpError(403, "bad origin");
     if (!/^application\/json\b/i.test(String(req.headers["content-type"] || ""))) throw new Error("content-type must be application/json");
 }
 
@@ -328,8 +351,61 @@ function hostOk(req) {
 const server = http.createServer(async function (req, res) {
     try {
         const url = new URL(req.url, "http://127.0.0.1");
+        const auth = share.authorize(req);
+        // Invite landing page: a GET only shows a button (link previews must not burn the token); the POST redeems.
+        if (req.method === "GET" && url.pathname.indexOf("/invite/") === 0) {
+            const tok = url.pathname.slice(8);
+            const valid = /^[A-Za-z0-9_-]{20,64}$/.test(tok) ? share.peekInvite(tok) : null;
+            send(res, valid ? 200 : 403, invitePage(tok, valid), "text/html; charset=utf-8");
+            return;
+        }
+        if (req.method === "POST" && url.pathname === "/invite/redeem") {
+            const text = await readBody(req);
+            const got = share.redeem(new URLSearchParams(text).get("token") || "", share.peerIp(req));
+            if (got && got.secret) {
+                res.writeHead(303, { "Location": "/", "Set-Cookie": share.cookieHeader(got.secret), "Cache-Control": "no-store" });
+                res.end();
+                return;
+            }
+            send(res, got && got.limited ? 429 : 403, invitePage("", null), "text/html; charset=utf-8");
+            return;
+        }
+        if (!auth.kind) {
+            if (/text\/html/.test(String(req.headers.accept || ""))) send(res, 401, noAccessPage(), "text/html; charset=utf-8");
+            else sendJson(res, 401, { error: "invite needed" });
+            return;
+        }
+        if (req.method === "GET" && url.pathname === "/api/me") {
+            sendJson(res, 200, { role: auth.kind, local: auth.local, remote: share.remote });
+            return;
+        }
+        if (url.pathname === "/api/share" || url.pathname.indexOf("/api/share/") === 0) {
+            if (!auth.local) throw httpError(403, "host only");
+            if (req.method === "GET" && url.pathname === "/api/share") {
+                sendJson(res, 200, await share.state());
+                return;
+            }
+            if (req.method === "POST" && (url.pathname === "/api/share/invite" || url.pathname === "/api/share/revoke")) {
+                checkLocalWrite(req);
+                let body;
+                try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { throw new Error("bad json"); }
+                if (url.pathname === "/api/share/invite") {
+                    const inv = share.createInvite(body && body.kind);
+                    sendJson(res, 200, { id: inv.id, kind: inv.kind, expires: inv.expires, url: share.linkUrl(await share.publicBase(), inv) });
+                    return;
+                }
+                if (body && body.all === true) share.revokeAll();
+                else if (body && body.type === "invite") share.revokeInvite(String(body.id));
+                else if (body && body.type === "session") share.revokeSession(String(body.id));
+                else throw new Error("bad revoke");
+                sendJson(res, 200, { ok: true });
+                return;
+            }
+            sendJson(res, 404, { error: "not found" });
+            return;
+        }
         if (req.method === "GET" && url.pathname === "/api/status") {
-            sendJson(res, 200, {
+            const status = {
                 bridge: BRIDGE,
                 art: {
                     bg6: fs.existsSync(path.join(ART_ROOT, "bg6", "10")),
@@ -350,11 +426,17 @@ const server = http.createServer(async function (req, res) {
                 exporter: exporterStatus(),
                 rrworld_log: rrworldLog(),
                 server_pid: process.pid,
-            });
+            };
+            if (!auth.local) {
+                // Remote viewers get no file paths, log text or process ids.
+                status.bridge = "";
+                status.server_pid = null;
+                status.rrworld_log = { found: false, path: "" };
+            }
+            sendJson(res, 200, status);
             return;
         }
         if (req.method === "GET" && url.pathname === "/api/stream") {
-            if (!hostOk(req)) throw new Error("bad host");
             if (sseClients.size >= SSE_MAX) { sendJson(res, 503, { error: "too many streams" }); return; }
             res.writeHead(200, {
                 "Content-Type": "text/event-stream; charset=utf-8",
@@ -365,6 +447,7 @@ const server = http.createServer(async function (req, res) {
             res.write("retry: 2000\n\n");
             res.write("event: status\ndata: " + JSON.stringify(statusLite()) + "\n\n");
             sseClients.add(res);
+            share.attachStream(auth, res);
             req.on("close", function () { sseClients.delete(res); });
             return;
         }
@@ -402,7 +485,7 @@ const server = http.createServer(async function (req, res) {
             return;
         }
         if (req.method === "POST" && url.pathname === "/api/names") {
-            checkLocalWrite(req);
+            checkWrite(req, auth);
             const text = await readBody(req);
             let body;
             try { body = JSON.parse(text || "{}"); } catch (e) { throw new Error("bad json"); }
@@ -410,11 +493,12 @@ const server = http.createServer(async function (req, res) {
             return;
         }
         if (req.method === "POST" && url.pathname === "/api/command") {
-            checkLocalWrite(req);
+            checkWrite(req, auth);
             const text = await readBody(req);
             let body;
             try { body = JSON.parse(text || "{}"); } catch (e) { throw new Error("bad json"); }
             const built = buildCommand(body);
+            if (!auth.local) console.log("share: command " + built.cmd + " from session " + auth.session.id + " (" + share.peerIp(req) + ")");
             if (hubActive()) {
                 let r;
                 try {
@@ -448,12 +532,16 @@ const server = http.createServer(async function (req, res) {
         }
         sendJson(res, 404, { error: "not found" });
     } catch (e) {
-        sendJson(res, 400, { error: e.message || "failed" });
+        sendJson(res, e.status || 400, { error: e.message || "failed" });
     }
 });
 
 server.listen(PORT, HOST, function () {
-    console.log("RailLink map at http://" + HOST + ":" + PORT + "/");
+    console.log("RailLink map at http://" + (REMOTE ? "127.0.0.1" : HOST) + ":" + PORT + "/");
+    if (REMOTE) {
+        console.log("REMOTE ACCESS IS ON (listening on " + HOST + ":" + PORT + "). Only people with an invite link get in; links die when this restarts.");
+        console.log("A full link can run host commands in your game until it is revoked or the map restarts.");
+    }
     console.log("Bridge " + BRIDGE);
     console.log("IPC " + IPC + (IPC === "files" ? " (hub disabled)" : " (hub used when running, files otherwise)") + "; push SSE; watch " + (watcher.watching ? "on" : "off"));
 });
