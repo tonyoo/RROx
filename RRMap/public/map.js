@@ -4187,4 +4187,42 @@
     loadGameManifest();
     pollWorld().catch(function () {});
     pollTracks().catch(function () {});
+
+    // ---- XZX-34: read-only API for the Industries / Cargo board (public/industries-ui.js) ------------
+    // Keep this block self-contained. The board only reads the snapshot and asks the map to pan; it never
+    // sends a command, so it is the same for the host and for shared view / full sessions.
+    var flyId = 0;
+    function flyTo(kind, item) {
+        if (!item || item.x == null || item.y == null) { setHint("No position for that item in the snapshot."); return; }
+        if (follow && !(followTarget && followTarget.id && followTarget.id === item.id)) setFollow(null);
+        var live = kind === "car" || kind === "engine";
+        function now() { return (live && frameById(item.id)) || item; }
+        var mine = ++flyId;
+        var x0 = view.cx, y0 = view.cy, z0 = view.zoom;
+        var z1 = Math.min(14, Math.max(z0, 12.5));
+        var reduce = false;
+        try { reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) {}
+        var dur = reduce ? 0 : Math.min(900, 280 + Math.hypot(Number(item.x) - x0, Number(item.y) - y0) / 80);
+        var t0 = Date.now();
+        flash = { id: item.id, until: t0 + dur + 3200 };
+        if (!flashTimer) flashTimer = setTimeout(flashTick, 90);
+        function step() {
+            if (mine !== flyId || drag) return;   // a newer jump, or the user took the map
+            var p = now();
+            var k = dur ? Math.min(1, (Date.now() - t0) / dur) : 1;
+            var e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+            view.cx = x0 + (Number(p.x) - x0) * e;
+            view.cy = y0 + (Number(p.y) - y0) * e;
+            view.zoom = z0 + (z1 - z0) * e;
+            dirty = true;
+            draw();
+            if (k < 1) requestAnimationFrame(step);
+            else openHit({ kind: kind, item: p });
+        }
+        step();
+    }
+    P.board = {
+        world: shownWorld, frameById: frameById, labelOf: labelOf, freightLabel: freightLabel,
+        storageCargo: storageCargo, frameTitle: frameTitle, flyTo: flyTo
+    };
 })(window.RailLink);
