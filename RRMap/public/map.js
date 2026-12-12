@@ -1806,7 +1806,7 @@
         ctx.fillStyle = "#1c241c";
         ctx.fillRect(0, 0, view.w, view.h);
         var failed = null;
-        [drawTiles, drawTracks, drawMarkers].forEach(function (stage) {
+        [drawTiles, drawTracks, drawRoutePath, drawMarkers, drawRouteMarks].forEach(function (stage) {
             ctx.save();
             try { stage(); } catch (e) { failed = e; }
             ctx.restore();
@@ -2296,6 +2296,7 @@
         addTrainTonnage(item);
         addUncoupleBox(item);
         addRescueBox(item);
+        if (routeUI) routeUI.addTrainButton(panelBody, item);
         if (!enabled) {
             panelBody.querySelectorAll("input").forEach(function (input) { input.disabled = true; });
             var note = document.createElement("p");
@@ -3028,6 +3029,7 @@
         addTrainTonnage(item);
         addUncoupleBox(item);
         addRescueBox(item);
+        if (routeUI) routeUI.addTrainButton(panelBody, item);
         renderConsist();
         renderLists();
         dirty = true;
@@ -3917,6 +3919,10 @@
             sendCommand("teleport", { x: spot.x, y: spot.y, z: playerZ() });
             return;
         }
+        if (routeUI && routeUI.picking()) {
+            hideChooser();
+            if (routeUI.click(sx, sy)) return;
+        }
         if (!world) return;
         var hit = hitAt(sx, sy);
         if (!hit) {
@@ -4225,4 +4231,18 @@
         world: shownWorld, frameById: frameById, labelOf: labelOf, freightLabel: freightLabel,
         storageCargo: storageCargo, frameTitle: frameTitle, flyTo: flyTo
     };
+    // ---- XZX-35: route panel (public/route.js + public/route-ui.js) -------------------------------------
+    // Switch-path lining and the path grade profile. The UI draws through worldToScreen (so it follows the
+    // XZX-33 turn) and lines switches with the same sendCommand("switch", { id, state }) the switch panel uses.
+    var routeUI = window.RailRouteUI ? window.RailRouteUI.create({
+        ctx: ctx, worldToScreen: worldToScreen, screenToWorld: screenToWorld,
+        getTracks: function () { return tracks; }, getWorld: shownWorld, getSelection: function () { return selection; },
+        frameById: frameById, frameTitle: frameTitle, consistOf: consistOf, summarizeTraction: summarizeTraction,
+        hitAt: hitAt, hitLabel: hitLabel, canCommand: canCommand, features: features, sendCommand: sendCommand,
+        setHint: setHint, redraw: function () { dirty = true; draw(); },
+        centerOn: function (x, y) { if (follow) setFollow(null); view.cx = x; view.cy = y; dirty = true; draw(); }
+    }) : null;
+    P.route = routeUI;
+    function drawRoutePath() { if (routeUI) routeUI.drawPath(); }
+    function drawRouteMarks() { if (routeUI) routeUI.drawMarks(); }
 })(window.RailLink);
