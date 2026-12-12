@@ -289,3 +289,14 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
 - Map shows the wrong ground: Ground is set to an old bg6/bg11 option. Set it to Auto. If Auto shows nothing, check `/game/maps.json` loads and `art\game` exists; restart `map.bat` after a `server.js` change.
 - Port 4732 already in use: an old `node server.js` is still running. Run `RRMap\kill_map.bat` (or just `map.bat`, which calls it).
 - Hub trouble: put `{"ipc": "files"}` in `RRMap\rrmap.json` and rerun `map.bat`; the map is then exactly the file-only map. Read `RRMap\logs\hub.log`.
+
+## XZX-33: map turned 180 degrees to match the in-game map
+
+- Anthony: the web map was rotated 180 degrees from the way it appears in the game. The old projection (projection.js, `lng = -X / 111300`) put game +X on screen left and +Y on screen up, the old RROx orientation. The raw game map texture has +X right and +Y down, which is how the in-game map shows it.
+- Fix is map-side only (`RRMap/public/map.js`); no Lua, projection.js, tile or server change. `MAP_TURN_180 = true` in map.js turns the view: `worldToScreen` uses `w/2 - (p.mx - c.mx)` and `h/2 - (p.my - c.my)`, and `screenToWorld` negates the screen offset before `P.inverse`, so the two stay exact inverses. Pan, wheel zoom at the cursor, teleport clicks and hit-testing all go through these two functions.
+- Backgrounds: game map tiles, old bg images and old bg6/bg11 tiles are drawn with `drawImageBetween`, which turns the image 180 degrees when the corner order is reversed (translate + rotate PI, positive sizes). Tracks, switches, turntables, industries, facilities, frames and players all use worldToScreen and turn with it.
+- Headings: `headingScreen(yaw)` gives the screen nose direction (`+cos, +sin` when turned). Used by side-on loco/car icons, car bodies and the player arrow. Switch layout fallback direction and the switch icon dot turn too. Text is never rotated, so labels stay upright.
+- Switch compass ("Points face") keeps north at the top of the screen, so its signs flipped with the map.
+- World-space math (grade, coupler walks, lead-loco facing) is unchanged.
+- Tests: `node RRMap/tests/orientation.test.js` (22 checks: orientation, 180 relation to the old transform, round trip, headings, background draw, compass). Browser check on the box: screenshots before/after are 180 apart, a drag of (+160, +90) px moved the content by exactly (+160, +90), and clicking a switch at its predicted turned position opened it.
+- Browser refresh (Ctrl+F5) only.

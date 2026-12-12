@@ -389,9 +389,9 @@
     // never upside down (it mirrors instead of turning past vertical).
     function sideHeading(item) {
         if (item.yaw == null || !isFinite(Number(item.yaw))) return { rot: 0, flip: false };
-        var rad = Number(item.yaw) * Math.PI / 180;
-        var dx = -Math.cos(rad);
-        var dy = -Math.sin(rad);
+        var hd = headingScreen(item.yaw);
+        var dx = hd.dx;
+        var dy = hd.dy;
         if (dx < 0) return { rot: Math.atan2(dy, -dx), flip: true };
         return { rot: Math.atan2(dy, dx), flip: false };
     }
@@ -628,7 +628,8 @@
         var len = Math.max(10, Math.min(30, 1000 * ppc));
         var wid = Math.max(5, Math.round(len * 0.4));
         var yaw = Number(item.yaw);
-        var rot = isFinite(yaw) ? Math.atan2(-Math.sin(yaw * Math.PI / 180), -Math.cos(yaw * Math.PI / 180)) : 0;
+        var hd = headingScreen(yaw);
+        var rot = isFinite(yaw) ? Math.atan2(hd.dy, hd.dx) : 0;
         var color = carBaseColor(item);
         var lf = carLoadFrac(item);
         if (bt) brakeHalo(p.sx, p.sy, len / 2 + 3, bt);
@@ -832,15 +833,46 @@
         return Math.min(12, Math.max(7, Math.round(view.zoom)));
     }
 
+    // XZX-33: the whole map is turned 180 degrees to match the in-game map (game +X is screen right, game +Y is
+    // screen down, the orientation of the raw game map texture). The old RROx orientation (+X left, +Y up) is the
+    // same picture turned 180. Everything drawn goes through worldToScreen, so the turn happens here once.
+    // screenToWorld is the exact inverse. Screen headings are the old ones turned 180 degrees too.
+    var MAP_TURN_180 = true;
+
     function screenToWorld(sx, sy, cx, cy) {
         var center = P.mercator(cx == null ? view.cx : cx, cy == null ? view.cy : cy, view.zoom);
-        return P.inverse(center.mx + (sx - view.w / 2), center.my + (sy - view.h / 2), view.zoom);
+        var dx = sx - view.w / 2, dy = sy - view.h / 2;
+        if (MAP_TURN_180) { dx = -dx; dy = -dy; }
+        return P.inverse(center.mx + dx, center.my + dy, view.zoom);
     }
 
     function worldToScreen(x, y) {
         var p = P.mercator(x, y, view.zoom);
         var c = P.mercator(view.cx, view.cy, view.zoom);
+        if (MAP_TURN_180) return { sx: view.w / 2 - (p.mx - c.mx), sy: view.h / 2 - (p.my - c.my) };
         return { sx: view.w / 2 + (p.mx - c.mx), sy: view.h / 2 + (p.my - c.my) };
+    }
+
+    // Screen direction of a world heading (UE yaw in degrees, 0 faces game +X). Old orientation: (-cos, -sin).
+    function headingScreen(yawDeg) {
+        var rad = (Number(yawDeg) || 0) * Math.PI / 180;
+        if (MAP_TURN_180) return { dx: Math.cos(rad), dy: Math.sin(rad) };
+        return { dx: -Math.cos(rad), dy: -Math.sin(rad) };
+    }
+
+    // Draw an image that covers the world rectangle whose opposite corners are p and q on screen. After the 180
+    // degree turn p can be the bottom-right corner, so the image is drawn turned 180 (both sizes negative).
+    function drawImageBetween(img, p, q, pad) {
+        var w = q.sx - p.sx, h = q.sy - p.sy;
+        if (w >= 0 && h >= 0) {
+            ctx.drawImage(img, p.sx, p.sy, w + pad, h + pad);
+            return;
+        }
+        ctx.save();
+        ctx.translate(p.sx, p.sy);
+        ctx.rotate(Math.PI);
+        ctx.drawImage(img, 0, 0, -w + pad, -h + pad);
+        ctx.restore();
     }
 
     function onScreen(pt, pad) {
@@ -896,8 +928,9 @@
         return rec;
     }
 
-    // Tiles are pre-rotated so tile (tx, ty) has its top-left corner at X = half - tx*tile*cm, Y = half - ty*tile*cm
-    // (game +X is screen left, +Y is screen up). Corners go through the same projection as tracks.
+    // Tiles are pre-rotated so tile (tx, ty) has its top-left corner at X = half - tx*tile*cm, Y = half - ty*tile*cm.
+    // XZX-33: the view is turned 180 degrees (game +X is screen right, +Y is screen down), so each tile is drawn
+    // turned 180 as well and the corners still line up with the tracks. Corners go through the same projection as tracks.
     function drawGameLevel(map, kind, info, lv) {
         var half = info.half;
         var cm = lv.cm_per_px;
@@ -917,7 +950,7 @@
                 var x0 = half - tx * span, y0 = half - ty * span;
                 var p = worldToScreen(x0, y0);
                 var q = worldToScreen(x0 - rec.img.naturalWidth * cm, y0 - rec.img.naturalHeight * cm);
-                ctx.drawImage(rec.img, p.sx, p.sy, q.sx - p.sx + 0.5, q.sy - p.sy + 0.5);
+                drawImageBetween(rec.img, p, q, 0.5);
             }
         }
     }
@@ -974,7 +1007,7 @@
         if (rec.state !== "ok") return;
         var p = worldToScreen(OLD_BOUND, OLD_BOUND);
         var q = worldToScreen(-OLD_BOUND, -OLD_BOUND);
-        ctx.drawImage(rec.img, p.sx, p.sy, q.sx - p.sx, q.sy - p.sy);
+        drawImageBetween(rec.img, p, q, 0);
     }
 
     function drawTiles() {
@@ -1007,9 +1040,15 @@
                 if (rec.state !== "ok") continue;
                 var mx = tx * 256 * scale;
                 var my = ty * 256 * scale;
-                var sx = view.w / 2 + (mx - c.mx);
-                var sy = view.h / 2 + (my - c.my);
-                ctx.drawImage(rec.img, sx, sy, size + 0.5, size + 0.5);
+                if (MAP_TURN_180) {
+                    // tile top-left (mx, my) lands at the bottom-right of the turned tile
+                    drawImageBetween(rec.img, { sx: view.w / 2 - (mx - c.mx), sy: view.h / 2 - (my - c.my) },
+                        { sx: view.w / 2 - (mx + size - c.mx), sy: view.h / 2 - (my + size - c.my) }, 0.5);
+                } else {
+                    var sx = view.w / 2 + (mx - c.mx);
+                    var sy = view.h / 2 + (my - c.my);
+                    ctx.drawImage(rec.img, sx, sy, size + 0.5, size + 0.5);
+                }
             }
         }
     }
@@ -1197,8 +1236,8 @@
         var vx = p1.sx - p0.sx;
         var vy = p1.sy - p0.sy;
         var len = Math.hypot(vx, vy);
-        var ux = len > 0.5 ? vx / len : -geo.fx;
-        var uy = len > 0.5 ? vy / len : -geo.fy;
+        var ux = len > 0.5 ? vx / len : (MAP_TURN_180 ? geo.fx : -geo.fx);
+        var uy = len > 0.5 ? vy / len : (MAP_TURN_180 ? geo.fy : -geo.fy);
         var minL = iconSize("switch") * 1.5 + 12;
         var L = Math.max(len, minL);
         var spread = 1 - Math.max(0, Math.min(1, (len - 12) / 28));  // 0 at true scale, 1 when tiny
@@ -1300,10 +1339,10 @@
         }
     }
 
-    // Compass heading of the toe -> frog direction; north is screen-up.
+    // Compass heading of the toe -> frog direction; north is screen-up (so it turned 180 with the map).
     function switchCompass(geo) {
-        var east = -geo.fx;
-        var north = geo.fy;
+        var east = MAP_TURN_180 ? geo.fx : -geo.fx;
+        var north = MAP_TURN_180 ? -geo.fy : geo.fy;
         var deg = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360;
         var names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
         return names[Math.round(deg / 45) % 8] + " (" + Math.round(deg) + "\u00b0)";
@@ -1667,8 +1706,8 @@
             if (drawIcon("switch", "switch", p.sx, p.sy, 0, false)) {
                 // small dot in the Settings switch colour (the route itself is drawn by drawSwitchLegs)
                 var dr = Math.max(2.5, size * 0.17);
-                var dx = p.sx + size * 0.32;
-                var dy = p.sy - size * 0.32;
+                var dx = p.sx + (MAP_TURN_180 ? -1 : 1) * size * 0.32;
+                var dy = p.sy - (MAP_TURN_180 ? -1 : 1) * size * 0.32;
                 ctx.beginPath();
                 ctx.arc(dx, dy, dr + 1, 0, Math.PI * 2);
                 ctx.fillStyle = "rgba(20,26,22,0.9)";
@@ -1692,9 +1731,9 @@
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 30)) return;
             var yaw = Number(item.yaw) || 0;
-            var rad = yaw * Math.PI / 180;
-            var dx = -Math.cos(rad);
-            var dy = -Math.sin(rad);
+            var hd = headingScreen(yaw);
+            var dx = hd.dx;
+            var dy = hd.dy;
             // the arrow icon points up; rotate it clockwise from up to the nose direction
             if (drawIcon("player", "player", p.sx, p.sy, Math.atan2(dx, -dy), false)) return;
             ctx.beginPath();
