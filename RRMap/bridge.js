@@ -19,6 +19,9 @@ const AP_MAX_MS = 25;
 function autopilotArgs(args, hexId) {
     const action = String(args.action || "");
     if (action === "disengage") {
+        // XZX-39: all = true (or id "all") disengages every train on autopilot
+        if (args.all === true || String(args.id == null ? "" : args.id).toLowerCase() === "all") return { action: "disengage", all: true };
+        if (args.all != null && args.all !== false) throw new Error("bad autopilot all");
         const out = { action: "disengage" };
         if (args.id != null && args.id !== "") out.id = hexId(args.id);
         return out;

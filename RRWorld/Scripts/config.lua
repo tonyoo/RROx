@@ -48,10 +48,11 @@ return {
     rescue_uncouple_state = false,
     -- Host-only Uncouple front / Uncouple rear buttons. Independent of allow_rescue_car. Restart after changing.
     allow_uncouple = true,
-    -- XZX-36 cruise control and auto-stop at a route destination (host only, one loco at a time). The autopilot
+    -- XZX-36 cruise control and auto-stop at a route destination (host only; XZX-39: one session per train, several trains at once). The autopilot
     -- moves only the regulator and the brake, never the reverser, and lets go the moment a player moves a lever.
     allow_autopilot = true,
     autopilot_tick_ms = 200,            -- control step while engaged (nothing runs while no autopilot is engaged)
+    autopilot_max_trains = 8,           -- XZX-39: trains on autopilot at once (one session per train)
     autopilot_max_ms = 20,              -- highest target speed accepted (m/s; 20 m/s = 45 mph)
     autopilot_decel_ms2 = 0.15,         -- braking assumed for the stopping curve (m/s^2); lowered for heavy trains,
                                         -- downhill grades, and by what braking actually achieves

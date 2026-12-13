@@ -529,6 +529,22 @@ button.danger { background: #8a2a20; border-color: #c0392b; color: #fff; }
 .route-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 body.route-picking #map { cursor: crosshair; }
 #route-open[aria-pressed="true"] { border-color: #3fc1ff; color: #3fc1ff; }
+/* XZX-39: several routes (one per train) */
+.route-switcher { margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.route-switcher .actions { margin-top: 6px; }
+.route-pill { display: flex; align-items: center; gap: 6px; width: 100%; margin: 3px 0 0; padding: 3px 8px; text-align: left;
+    border: 1px solid #3a463c; border-left-width: 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.2); color: inherit; font-size: 12px; }
+.route-pill i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.route-pill b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.route-pill span { margin-left: auto; color: var(--muted); white-space: nowrap; }
+#route-panel .route-pill, #route-panel .route-pill[aria-pressed="true"] { color: #e8e4da; }
+#route-panel .route-pill.focused { background: rgba(63, 193, 255, 0.16); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22) inset; }
+.route-overlap { margin: 6px 0 0; padding: 4px 8px; border-left: 4px solid #f0b43c; border-radius: 3px; font-size: 12px; font-weight: 600; }
+.route-overlap.shared { background: rgba(240, 180, 60, 0.14); color: #f0c46c; }
+.route-overlap.conflict { background: rgba(255, 74, 74, 0.16); color: #ff8a7a; }
+.ap-multi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.ap-multi .ap-pill { padding: 2px 8px; border-radius: 10px; background: #1f5f7f; color: #fff; font-size: 12px; font-weight: 600; }
+.ap-multi .ap-ro { padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 /* XZX-36 cruise control / auto-stop */
 .autopilot { margin-top: 10px; padding: 8px; border: 1px solid rgba(63, 193, 255, 0.35); border-radius: 6px; }
 .autopilot .ap-title { font-weight: 600; color: #3fc1ff; margin-bottom: 4px; }

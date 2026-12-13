@@ -184,7 +184,62 @@
         return (routeIds || []).some(function (id) { return !!mine[up(id)]; });
     }
 
+    // ---- XZX-39: several trains on autopilot at once ----
+    // world.autopilots: [{ id, active, mode, phase, helpers, ... }] (one per train, active ones plus recent ends).
+    // Older RRWorld builds only have world.autopilot (one block); it is used as a one-entry list then.
+    function autopilotList(world) {
+        if (!world) return [];
+        if (Array.isArray(world.autopilots)) return world.autopilots.filter(function (a) { return a && a.id != null; });
+        var ap = world.autopilot;
+        return ap && ap.id != null && (ap.active || ap.phase) ? [ap] : [];
+    }
+    function activeAutopilots(world) {
+        return autopilotList(world).filter(function (a) { return !!a.active; });
+    }
+    function entryHas(ap, want) {
+        if (!ap) return false;
+        if (want[up(ap.id)]) return true;
+        return (ap.helpers || []).some(function (h) { return h && !!want[up(h.id)]; });
+    }
+    // The autopilot entry of the train a loco (or any of ids) belongs to: its active one first, else the latest end.
+    function entryFor(world, ids) {
+        var want = {};
+        (Array.isArray(ids) ? ids : [ids]).forEach(function (id) { if (up(id)) want[up(id)] = true; });
+        if (!Object.keys(want).length) return null;
+        var list = autopilotList(world), ended = null;
+        for (var i = 0; i < list.length; i++) {
+            if (!entryHas(list[i], want)) continue;
+            if (list[i].active) return list[i];
+            if (!ended || Number(list[i].ended || 0) > Number(ended.ended || 0)) ended = list[i];
+        }
+        return ended;
+    }
+    // Badge for one loco when several trains may be on autopilot: only that train's own autopilot counts.
+    function statusForWorld(world, ids, nowSec) {
+        var e = entryFor(world, ids);
+        var n = activeAutopilots(world).length;
+        if (!e) return { active: false, text: "Autopilot off", cls: "off", others: n };
+        var st = statusFor(e, null, nowSec);
+        st.entry = e;
+        st.others = n - (e.active ? 1 : 0);
+        return st;
+    }
+    // Active auto-stops whose train is the cleared route's train. apIdsOf(id) -> the lead's current consist ids.
+    function autoStopsForRoute(world, routeIds, apIdsOf) {
+        return activeAutopilots(world).filter(function (ap) {
+            return routeIsAutoStopTrain(ap, routeIds, apIdsOf ? apIdsOf(ap.id) : []);
+        });
+    }
+    function buildDisengageAll() { return { args: { action: "disengage", all: true } }; }
+    // "Active autopilots (3)" pill text, or "" when fewer than two trains are on autopilot.
+    function multiLabel(world) {
+        var n = activeAutopilots(world).length;
+        return n >= 2 ? "Active autopilots (" + n + ")" : "";
+    }
+
     var api = {
+        autopilotList: autopilotList, activeAutopilots: activeAutopilots, entryFor: entryFor, statusForWorld: statusForWorld,
+        autoStopsForRoute: autoStopsForRoute, buildDisengageAll: buildDisengageAll, multiLabel: multiLabel,
         routeIsAutoStopTrain: routeIsAutoStopTrain,
         MPH_PER_MS: MPH_PER_MS, MAX_POINTS: MAX_POINTS, SIMPLIFY_CM: SIMPLIFY_CM,
         msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,

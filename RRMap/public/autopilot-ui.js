@@ -31,6 +31,7 @@
         var role = { local: true, role: "full", known: false };
         var lastMsg = "";
         var badges = [];     // { node, id }
+        var multis = [];     // XZX-39: "Active autopilots (N)" rows { node, pill, dis }
 
         fetch("/api/me", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (doc) {
             if (doc) role = { local: !!doc.local, role: doc.role || (doc.local ? "full" : "view"), known: true };
@@ -43,10 +44,7 @@
         function storeMph(v) {
             try { localStorage.setItem(KEY, String(v)); } catch (e) { /* private mode */ }
         }
-        function status() {
-            var w = host.getWorld();
-            return w && w.autopilot ? w.autopilot : null;
-        }
+        function world() { return host.getWorld() || null; }
         function nowSec() {
             var w = host.getWorld();
             return w && w.t ? Number(w.t) : Math.floor(Date.now() / 1000);
@@ -72,7 +70,7 @@
         }
         function paint(entry) {
             var node = entry.node;
-            var st = A.statusFor(status(), entry.id, nowSec());
+            var st = A.statusForWorld(world(), entry.id, nowSec());   // XZX-39: this train's own autopilot
             // the Disengage button follows the live status (the panel is not rebuilt while it has focus)
             if (entry.dis) entry.dis.disabled = !!entry.why || !st.active;
             var text = st.text + (!st.active && lastMsg ? lastMsg : "");
@@ -83,6 +81,50 @@
         function refresh() {
             badges = badges.filter(function (b) { return document.body.contains(b.node); });
             badges.forEach(paint);
+            multis = multis.filter(function (m) { return document.body.contains(m.node); });
+            multis.forEach(paintMulti);
+        }
+        // XZX-39: with 2+ trains on autopilot, a pill with the count and (host / full control) "Disengage all".
+        // Built only while 2+ trains are on autopilot (emptied again when fewer are).
+        function multiBar(parent) {
+            var node = el("div", "ap-multi");
+            node.hidden = true;
+            var m = { node: node, pill: null, dis: null, ro: null };
+            parent.appendChild(node);
+            multis.push(m);
+            paintMulti(m);
+            return m;
+        }
+        function paintMulti(m) {
+            var label = A.multiLabel(world());
+            if (!label) {
+                if (m.pill) { m.node.textContent = ""; m.pill = m.dis = m.ro = null; }
+                m.node.hidden = true;
+                return;
+            }
+            m.node.hidden = false;
+            if (!m.pill) {
+                m.pill = el("span", "ap-pill", "");
+                m.node.appendChild(m.pill);
+                if (A.canControl(role)) {
+                    m.dis = button(m.node, "Disengage all", disengageAll, { title: "Hands every train on autopilot back to manual (closes their regulators)" });
+                } else {
+                    m.ro = el("span", "ap-ro", "view only");
+                    m.node.appendChild(m.ro);
+                }
+            }
+            if (m.pill.textContent !== label) m.pill.textContent = label;
+            var names = A.activeAutopilots(world()).map(function (a) { return trainName(a.id); }).join(", ");
+            if (m.pill.title !== names) m.pill.title = names;
+            if (m.dis) {
+                var why = whyNot();
+                m.dis.disabled = !!why;
+                m.dis.title = why || "Hands every train on autopilot back to manual (closes their regulators)";
+            }
+        }
+        function trainName(id) {
+            var f = host.frameById ? host.frameById(id) : null;
+            return f && host.frameTitle ? host.frameTitle(f) : String(id);
         }
         setInterval(refresh, 500);
 
@@ -100,6 +142,11 @@
         function disengage(id) {
             send({ action: "disengage", id: id }, "Autopilot disengage");
         }
+        function disengageAll() {
+            var why = whyNot();
+            if (why) { host.setHint(why); return; }
+            send(A.buildDisengageAll().args, "Autopilot disengage all");
+        }
 
         // ---- loco panel ----
         function addEnginePanel(parent, item) {
@@ -107,6 +154,7 @@
             var box = el("div", "autopilot");
             box.appendChild(el("div", "ap-title", "Cruise control"));
             var entry = badge(box, item.id);
+            multiBar(box);
             parent.appendChild(box);
             if (!A.canControl(role)) return;   // view-only: status only
             var why = whyNot();
@@ -128,7 +176,7 @@
             row.appendChild(lab);
             box.appendChild(row);
             var acts = el("div", "actions");
-            var st = A.statusFor(status(), item.id, nowSec());
+            var st = A.statusForWorld(world(), item.id, nowSec());
             button(acts, "Engage cruise", function () {
                 var mph = Math.max(2, Math.min(45, Number(input.value) || storedMph()));
                 storeMph(mph);
@@ -155,6 +203,7 @@
             if (route.flip) cars.reverse();
             var loco = A.pickLoco(cars, ti && ti.consist ? ti.consist.lead : null);
             badge(box, loco ? loco.id : null);
+            multiBar(box);
             panel.appendChild(box);
             var warn = A.misalignedWarning(route.plan);
             if (warn) box.appendChild(el("p", "route-note missing ap-warn", warn));
@@ -162,7 +211,7 @@
             var why = whyNot();
             var mph = storedMph();
             var acts = el("div", "actions");
-            var st = A.statusFor(status(), loco ? loco.id : null, nowSec());
+            var st = A.statusForWorld(world(), loco ? loco.id : null, nowSec());
             var blocked = why || warn || (!loco ? "No locomotive in this train." : "") ||
                 (route.result.reversed ? "The route starts by backing up; use Flip direction." : "");
             var b1 = button(acts, "Auto-stop at destination (" + mph + " mph)", function () {
@@ -191,17 +240,36 @@
 
         // Clearing the route while auto-stop drives offers to disengage it, but only when the cleared route is the
         // auto-stop train's own route. Clearing (or replacing) another train's route leaves the auto-stop alone.
-        function onRouteClear(cleared) {
-            var ap = status();
-            if (!ap || !ap.active || ap.mode !== "auto_stop") return;
-            if (!cleared || cleared.trainId == null) return;
-            if (!A.routeIsAutoStopTrain(ap, trainIds(cleared.trainId), trainIds(ap.id))) return;
+        // XZX-39: several trains can be on auto-stop at once; each cleared route only touches its own train.
+        function onRouteClear(cleared) { onRoutesClear(cleared ? [cleared] : []); }
+        // Clear all: asks once for every auto-stop that one of the cleared routes is driving.
+        function onRoutesClear(list) {
+            var hits = [], seen = {};
+            (list || []).forEach(function (cleared) {
+                if (!cleared || cleared.trainId == null) return;
+                A.autoStopsForRoute(world(), trainIds(cleared.trainId), trainIds).forEach(function (ap) {
+                    var k = String(ap.id).toUpperCase();
+                    if (!seen[k]) { seen[k] = true; hits.push(ap); }
+                });
+            });
+            if (!hits.length) return;
             if (!A.canControl(role) || !host.canCommand()) return;
-            var ok = typeof window.confirm === "function" ? window.confirm("Auto-stop is driving to this route's destination. Disengage it too? (Cancel keeps it driving.)") : true;
-            if (ok) disengage(ap.id);
+            var msg = hits.length === 1
+                ? "Auto-stop is driving " + (list.length > 1 ? trainName(hits[0].id) + " to its route's destination" : "to this route's destination") + ". Disengage it too? (Cancel keeps it driving.)"
+                : "Auto-stop is driving " + hits.length + " of these trains (" + hits.map(function (a) { return trainName(a.id); }).join(", ") + "). Disengage them too? (Cancel keeps them driving.)";
+            var ok = typeof window.confirm === "function" ? window.confirm(msg) : true;
+            if (ok) hits.forEach(function (ap) { disengage(ap.id); });
+        }
+        // Short autopilot status for a route pill ("auto-stop 15 mph", "cruise 20 mph", "").
+        function routeStatus(rt) {
+            if (!rt || rt.trainId == null) return "";
+            var e = A.entryFor(world(), trainIds(rt.trainId));
+            if (!e || !e.active) return "";
+            return (e.mode === "auto_stop" ? "auto-stop" : "cruise") + (e.target_ms != null ? " " + Math.round(A.msToMph(e.target_ms)) + " mph" : "");
         }
 
-        return { addEnginePanel: addEnginePanel, routeExtras: routeExtras, onRouteClear: onRouteClear, refresh: refresh,
+        return { addEnginePanel: addEnginePanel, routeExtras: routeExtras, onRouteClear: onRouteClear, onRoutesClear: onRoutesClear,
+            routeStatus: routeStatus, disengageAll: disengageAll, refresh: refresh,
             role: function () { return role; } };
     }
 

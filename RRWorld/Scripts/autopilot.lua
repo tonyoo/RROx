@@ -1,11 +1,15 @@
--- XZX-36: cruise control and auto-stop at a route destination, for ONE train at a time (host only).
+-- XZX-36: cruise control and auto-stop at a route destination (host only).
+-- XZX-39: several trains at once: one independent session per train, keyed by its lead loco id. Engaging on a
+-- loco of a train that already has a session (its lead, a helper, or any loco coupled into the same consist)
+-- replaces only that train's session; an override, arrival, derail or error on one train stops only that train.
+-- Disengage takes the id of any loco of the train, or all = true (id "all") for every train.
 -- XZX-37: a train with 2+ locos and MU sync on (mu.lua) is driven as one: at engage every helper's reverser is
 -- set to lead reverser x relative facing, and every tick the same regulator / brake goes to the lead AND every
 -- helper. Wheel slip on any loco trims the whole train; a lever moved on any loco is a manual override; a helper
 -- that uncouples (coupler graph from the last export) or disappears is dropped from the run.
 --
 -- Cost: nothing at all while no autopilot is engaged (main.lua only calls tick() while active()). While engaged,
--- tick() runs every config.autopilot_tick_ms (200 ms) on the game thread and touches only the one loco it holds
+-- tick() runs every config.autopilot_tick_ms (200 ms) on the game thread and, per engaged train, touches only the locos it holds
 -- (IsValid on the cached reference, about 8 property reads, at most two setter calls). No FindAllOf after engage.
 --
 -- Controls: the same host-side setters engine_control uses (commands.lua CONTROL_METHODS): regulator
@@ -28,8 +32,11 @@ local G = 9.81
 
 return function(config, util, ipc, export, mu)
     local M = {}
-    local sess = nil       -- the engaged session
-    local last = nil       -- status of the last session after it ended (shown by the map)
+    local sessions = {}    -- XZX-39: lead id (upper case) -> engaged session
+    local order = {}       -- lead ids in engage order (oldest first)
+    local lasts = {}       -- status of recently ended sessions (oldest first, one per lead, at most LAST_MAX)
+    local LAST_MAX = 8
+    local function key(id) return id ~= nil and tostring(id):upper() or "" end
 
     local function cfg(name, default)
         local v = config[name]
@@ -184,18 +191,84 @@ return function(config, util, ipc, export, mu)
         for _, h in ipairs(s.helpers or {}) do out[#out + 1] = { id = h.id, facing = h.rel } end
         s.helpers_status = out
     end
-    function M.status()
-        if sess then return status_of(sess) end
-        if last then return last end
+    -- XZX-39: ---- the session table ---------------------------------------------------------------------
+    local function count() return #order end
+    local function each()            -- snapshot, safe while sessions end
+        local out = {}
+        for _, k in ipairs(order) do if sessions[k] then out[#out + 1] = sessions[k] end end
+        return out
+    end
+    local function add_session(s)
+        local k = key(s.id)
+        if not sessions[k] then order[#order + 1] = k end
+        sessions[k] = s
+    end
+    local function remove_session(s)
+        local k = key(s.id)
+        if sessions[k] ~= s then return false end
+        sessions[k] = nil
+        for i = #order, 1, -1 do if order[i] == k then table.remove(order, i) end end
+        return true
+    end
+    local function record_last(st)
+        local k = key(st.id)
+        for i = #lasts, 1, -1 do if key(lasts[i].id) == k then table.remove(lasts, i) end end
+        lasts[#lasts + 1] = st
+        while #lasts > LAST_MAX do table.remove(lasts, 1) end
+    end
+    -- does session s drive loco id (its lead or one of its helpers)?
+    local function holds(s, id)
+        local want = key(id)
+        if want == "" then return false end
+        if key(s.id) == want then return true end
+        for _, h in ipairs(s.helpers or {}) do
+            if key(h.id) == want then return true end
+        end
+        return false
+    end
+    -- The session of the train loco id belongs to: lead, helper, or (with mu.lua) any loco in the same consist.
+    local function session_for(id)
+        if id == nil then return nil end
+        for _, s in ipairs(each()) do
+            if holds(s, id) then return s end
+        end
+        if mu and mu.consist_of then
+            local c = mu.consist_of(id)
+            if c then
+                for _, s in ipairs(each()) do
+                    if mu.consist_of(s.id) == c then return s end
+                end
+            end
+        end
+        return nil
+    end
+    local function last_for(id)
+        local want = key(id)
+        for i = #lasts, 1, -1 do
+            local st = lasts[i]
+            if key(st.id) == want then return st end
+            for _, h in ipairs(st.helpers or {}) do if key(h.id) == want then return st end end
+        end
+        return nil
+    end
+
+    -- M.status(id): that train's session (or its last end). Without id: the newest engaged session, else the
+    -- newest ended one (what the single-train map and the tests read).
+    function M.status(id)
+        if id ~= nil then
+            local s = session_for(id)
+            if s then return status_of(s) end
+            return last_for(id) or { active = false }
+        end
+        if #order > 0 then return status_of(sessions[order[#order]]) end
+        if #lasts > 0 then return lasts[#lasts] end
         return { active = false }
     end
-    -- omap for world.json
-    function M.status_omap()
-        local st = M.status()
+    local STATUS_KEYS = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
+        "regulator", "brake", "decel", "since", "ended", "loco_count" }
+    local function omap_of(st)
         local kv = {}
-        local keys = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
-            "regulator", "brake", "decel", "since", "ended", "loco_count" }
-        for _, k in ipairs(keys) do
+        for _, k in ipairs(STATUS_KEYS) do
             if st[k] ~= nil then kv[#kv + 1] = { k, st[k] } end
         end
         if st.helpers and #st.helpers > 0 then
@@ -206,27 +279,44 @@ return function(config, util, ipc, export, mu)
         if st.active == nil then kv[#kv + 1] = { "active", false } end
         return util.omap(kv)
     end
+    -- omap for world.json "autopilot" (one block, kept for older maps)
+    function M.status_omap(id) return omap_of(M.status(id)) end
+    -- XZX-39: world.json "autopilots": every engaged session, then the recent ends of trains not engaged again
+    function M.list_omap()
+        local out, seen = {}, {}
+        for _, s in ipairs(each()) do
+            out[#out + 1] = omap_of(status_of(s))
+            seen[key(s.id)] = true
+        end
+        for i = #lasts, 1, -1 do
+            local st = lasts[i]
+            if not seen[key(st.id)] then
+                seen[key(st.id)] = true
+                out[#out + 1] = omap_of(st)
+            end
+        end
+        return util.arr(out)
+    end
+    function M.count() return #order end
 
-    function M.active() return sess ~= nil end
-    -- XZX-37: is loco `id` driven by the autopilot (the lead or one of its helpers)? mu.lua stays off those.
+    function M.active() return #order > 0 end
+    -- XZX-37: is loco `id` driven by an autopilot (a lead or one of its helpers)? mu.lua stays off those consists only.
     function M.drives(id)
-        if not sess or id == nil then return false end
-        local want = tostring(id):upper()
-        if tostring(sess.id):upper() == want then return true end
-        for _, h in ipairs(sess.helpers or {}) do
-            if tostring(h.id):upper() == want then return true end
+        if id == nil then return false end
+        for _, s in ipairs(each()) do
+            if holds(s, id) then return true end
         end
         return false
     end
 
     -- action: "none" (manual override / loco gone: touch nothing), "coast" (regulator 0),
     -- "safe" (regulator 0 + autopilot_safe_brake), "arrived" (regulator 0 + full brake)
-    local function stop(reason, action, phase, ok)
-        local s = sess
-        if not s then return end
-        sess = nil
+    -- XZX-39: s.skip = { [ID] = true } locos a replacing session now drives: never written here.
+    local function stop(s, reason, action, phase, ok)
+        if not s or not remove_session(s) then return end
+        local skip = s.skip or {}
         local wrote = ""
-        if action ~= "none" and util.alive(s.car) then
+        if action ~= "none" and util.alive(s.car) and not skip[key(s.id)] then
             local okr, r = set_control(s, "reg", 0)
             wrote = " regulator " .. (okr and string.format("%.2f", r) or "not set")
             s.reg_w = okr and r or s.reg_w
@@ -239,7 +329,7 @@ return function(config, util, ipc, export, mu)
                 s.brake_w = okb and bv or s.brake_w
             end
             for _, h in ipairs(s.helpers or {}) do
-                if util.alive(h.car) then
+                if util.alive(h.car) and not skip[key(h.id)] then
                     set_control(h, "reg", 0)
                     if b then set_control(h, "brake", b) end
                 end
@@ -250,7 +340,7 @@ return function(config, util, ipc, export, mu)
         s.phase = phase or "disengaged"
         s.reason = reason
         s.ended = os.time()
-        last = status_of(s)
+        record_last(status_of(s))
         local msg = string.format("%s %s (%s)%s", s.mode, s.phase, reason, wrote)
         util.log("autopilot: " .. msg .. " loco " .. tostring(s.id))
         pcall(ipc.ack, export.boot_id(), 0, "autopilot", ok ~= false, msg .. " loco " .. tostring(s.id))
@@ -272,12 +362,29 @@ return function(config, util, ipc, export, mu)
         if cfg("allow_autopilot", true) ~= true then return false, "autopilot is turned off (allow_autopilot)" end
         local action = tostring(args.action or "engage")
         if action == "disengage" then
-            if not sess then return true, "autopilot was not engaged" end
-            if args.id and tostring(args.id):upper() ~= tostring(sess.id):upper() then
-                return false, "autopilot is engaged on another loco (" .. tostring(sess.id) .. ")"
+            if count() == 0 then return true, "autopilot was not engaged" end
+            -- XZX-39: all = true (or id "all"): every train
+            if args.all == true or key(args.id) == "ALL" then
+                local n = 0
+                for _, s in ipairs(each()) do
+                    stop(s, "disengaged from the map (all)", "coast", "disengaged", true)
+                    n = n + 1
+                end
+                return true, string.format("disengaged %d autopilot%s, regulators closed", n, n == 1 and "" or "s")
             end
-            stop("disengaged from the map", "coast", "disengaged", true)
-            return true, "disengaged, regulator closed"
+            local s
+            if args.id ~= nil and tostring(args.id) ~= "" then
+                s = session_for(args.id)
+                if not s then
+                    return false, string.format("no autopilot on that loco's train (%d other train%s on autopilot)", count(), count() == 1 and "" or "s")
+                end
+            elseif count() == 1 then
+                s = sessions[order[1]]
+            else
+                return false, string.format("%d trains are on autopilot: give the loco id, or all", count())
+            end
+            stop(s, "disengaged from the map", "coast", "disengaged", true)
+            return true, "disengaged, regulator closed (loco " .. tostring(s.id) .. ")"
         end
         if action ~= "engage" then return false, "bad action" end
         local mode = tostring(args.mode or "cruise")
@@ -354,8 +461,21 @@ return function(config, util, ipc, export, mu)
             end
         end
         helpers_status(s)
-        if sess then stop("replaced by a new autopilot on " .. tostring(s.id), "coast", "disengaged", true) end
-        sess = s
+        -- XZX-39: this train's old session (same lead, a helper of it, or the same consist) is replaced; the other
+        -- trains' sessions are not touched. The old one closes its regulator only on locos the new one does not drive.
+        local olds, seen = {}, {}
+        local function add_old(o) if o and not seen[o] then seen[o] = true; olds[#olds + 1] = o end end
+        add_old(session_for(s.id))
+        for _, h in ipairs(s.helpers) do add_old(session_for(h.id)) end
+        if #olds == 0 and count() >= cfg("autopilot_max_trains", 8) then
+            return false, string.format("%d trains are already on autopilot (autopilot_max_trains)", count())
+        end
+        for _, o in ipairs(olds) do
+            o.skip = { [key(s.id)] = true }
+            for _, h in ipairs(s.helpers) do o.skip[key(h.id)] = true end
+            stop(o, "replaced by a new autopilot on " .. tostring(s.id), "coast", "disengaged", true)
+        end
+        add_session(s)
         s.v = math.abs(util.read_number(car, "VelocityMetersPerSecond") or 0)
         local msg = string.format("%s engaged: target %.1f m/s, regulator %.2f, brake %.2f, reverser %.2f", mode, target,
             s.reg_w, s.brake_w, s.rev0)
@@ -384,7 +504,7 @@ return function(config, util, ipc, export, mu)
         return true, got
     end
 
-    -- XZX-37: helpers: drop the gone / uncoupled ones, then override and wheel slip. Returns slip, or nil after stop().
+    -- XZX-37: helpers: drop the gone / uncoupled ones, then override and wheel slip. Returns slip, or nil after stop(s, ).
     local function check_helpers(s, eps)
         local slip = false
         local hs = s.helpers
@@ -403,9 +523,9 @@ return function(config, util, ipc, export, mu)
         if changed then helpers_status(s) end
         for _, h in ipairs(hs) do
             local reg, brake, rev = read_reg(h), read_brake(h), read_rev(h)
-            if reg and h.reg_w and math.abs(reg - h.reg_w) > eps then stop("manual override (regulator on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
-            if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then stop("manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
-            if rev and h.rev0 and math.abs(rev - h.rev0) > 0.1 then stop("manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if reg and h.reg_w and math.abs(reg - h.reg_w) > eps then stop(s, "manual override (regulator on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then stop(s, "manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if rev and h.rev0 and math.abs(rev - h.rev0) > 0.1 then stop(s, "manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
             if util.read_bool_opt(h.car, "bWheelSlip") == true then slip = true end
         end
         return slip
@@ -423,9 +543,8 @@ return function(config, util, ipc, export, mu)
         return math.min(s.target_ms, allow)
     end
 
-    local function step(dt)
-        local s = sess
-        if not util.alive(s.car) then stop("loco no longer exists", "none", "disengaged", false); return end
+    local function step(s, dt)
+        if not util.alive(s.car) then stop(s, "loco no longer exists", "none", "disengaged", false); return end
         local v_raw = util.read_number(s.car, "VelocityMetersPerSecond")
         local reg, brake, rev = read_reg(s), read_brake(s), read_rev(s)
         local v = math.abs(v_raw or 0)
@@ -435,9 +554,9 @@ return function(config, util, ipc, export, mu)
 
         -- manual override: a lever is not where the autopilot left it
         local eps = cfg("autopilot_override_eps", 0.06)
-        if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop("manual override (regulator)", "none", "disengaged"); return end
-        if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop("manual override (brake)", "none", "disengaged"); return end
-        if rev and s.rev0 and math.abs(rev - s.rev0) > 0.1 then stop("manual override (reverser)", "none", "disengaged"); return end
+        if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop(s, "manual override (regulator)", "none", "disengaged"); return end
+        if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop(s, "manual override (brake)", "none", "disengaged"); return end
+        if rev and s.rev0 and math.abs(rev - s.rev0) > 0.1 then stop(s, "manual override (reverser)", "none", "disengaged"); return end
         local helper_slip = check_helpers(s, eps)
         if helper_slip == nil then return end
         s.helper_slip = helper_slip
@@ -453,20 +572,20 @@ return function(config, util, ipc, export, mu)
             return d
         end
         if off(roll, s.roll0) > max_tilt or off(pitch, s.pitch0) > max_tilt then
-            stop(string.format("derailed? the loco is tilted (pitch %.0f, roll %.0f degrees)", pitch or 0, roll or 0), "safe", "disengaged", false)
+            stop(s, string.format("derailed? the loco is tilted (pitch %.0f, roll %.0f degrees)", pitch or 0, roll or 0), "safe", "disengaged", false)
             return
         end
 
         -- route progress (auto-stop)
         if s.route then
             local x, y = util.actor_pos(s.car)
-            if x == nil then stop("loco position not readable", "safe", "disengaged", false); return end
+            if x == nil then stop(s, "loco position not readable", "safe", "disengaged", false); return end
             local r = s.route
             local along, lat, seg = project(r, x, y, s.seg - 3, s.seg + 40)
-            if along == nil then stop("lost the route", "safe", "disengaged", false); return end
+            if along == nil then stop(s, "lost the route", "safe", "disengaged", false); return end
             if lat > cfg("autopilot_off_route_cm", 1500) then
                 s.off_n = s.off_n + 1
-                if s.off_n >= 5 then stop(string.format("off the route (%.0f m away)", lat / 100), "safe", "disengaged", false); return end
+                if s.off_n >= 5 then stop(s, string.format("off the route (%.0f m away)", lat / 100), "safe", "disengaged", false); return end
             else
                 s.off_n = 0
                 s.seg, s.along = seg, along
@@ -474,7 +593,7 @@ return function(config, util, ipc, export, mu)
             s.remaining = r.stop_at - s.along
             if s.remaining < s.best_remaining then s.best_remaining = s.remaining end
             if s.remaining > s.best_remaining + cfg("autopilot_away_cm", 1000) then
-                stop("moving away from the destination (check the reverser and the route direction)", "safe", "disengaged", false)
+                stop(s, "moving away from the destination (check the reverser and the route direction)", "safe", "disengaged", false)
                 return
             end
             -- down grade over the next ~300 m (or to the stop): positive = downhill, as a fraction
@@ -492,7 +611,7 @@ return function(config, util, ipc, export, mu)
                 s.phase = "braking"
                 if s.reg_w and s.reg_w > 0.005 then
                     local ok, why = write_all(s, "reg", 0)
-                    if not ok then stop(why, "safe", "disengaged", false); return end
+                    if not ok then stop(s, why, "safe", "disengaged", false); return end
                 end
                 s.reg_cmd = 0
                 local rem_m = s.remaining / 100
@@ -521,7 +640,7 @@ return function(config, util, ipc, export, mu)
                 end
                 if math.abs(b - (s.brake_w or 0)) >= 0.01 then
                     local ok, why = write_all(s, "brake", b)
-                    if not ok then stop(why, "safe", "disengaged", false); return end
+                    if not ok then stop(s, why, "safe", "disengaged", false); return end
                 end
                 s.brake_cmd = b
                 if v < cfg("autopilot_stopped_ms", 0.15) then
@@ -536,7 +655,7 @@ return function(config, util, ipc, export, mu)
                     local why = "at the destination"
                     if over > s.tol then why = string.format("stopped %.0f m past the destination", over / 100) end
                     if -over > s.tol then why = string.format("stopped %.0f m short of the destination", -over / 100) end
-                    stop(why, "arrived", "arrived", true)
+                    stop(s, why, "arrived", "arrived", true)
                 end
                 return
             end
@@ -606,34 +725,49 @@ return function(config, util, ipc, export, mu)
 
         -- stuck: wide open and not moving for autopilot_stuck_s
         if reg_cmd >= 0.9 and v < 0.1 then s.stuck_t = s.stuck_t + dt else s.stuck_t = 0 end
-        if s.stuck_t >= cfg("autopilot_stuck_s", 20) then stop("not moving with the regulator open", "safe", "disengaged", false); return end
+        if s.stuck_t >= cfg("autopilot_stuck_s", 20) then stop(s, "not moving with the regulator open", "safe", "disengaged", false); return end
 
         s.reg_cmd, s.brake_cmd = reg_cmd, brake_cmd
         if math.abs(reg_cmd - (s.reg_w or 0)) >= 0.01 or (reg_cmd == 0 and (s.reg_w or 0) > 0.005) then
             local ok, why = write_all(s, "reg", reg_cmd)
-            if not ok then stop(why, "safe", "disengaged", false); return end
+            if not ok then stop(s, why, "safe", "disengaged", false); return end
         end
         if math.abs(brake_cmd - (s.brake_w or 0)) >= 0.01 or (brake_cmd == 0 and (s.brake_w or 0) > 0.005) then
             local ok, why = write_all(s, "brake", brake_cmd)
-            if not ok then stop(why, "safe", "disengaged", false); return end
+            if not ok then stop(s, why, "safe", "disengaged", false); return end
         end
     end
 
     -- dt in seconds since the last tick. Returns true when the session ended this tick (export right away).
+    -- XZX-39: every engaged train, each in its own pcall (an error on one train stops only that one).
     function M.tick(dt)
-        if not sess then return false end
+        if #order == 0 then return false end
         dt = tonumber(dt) or (cfg("autopilot_tick_ms", 200) / 1000)
         if dt <= 0 or dt > 2 then dt = cfg("autopilot_tick_ms", 200) / 1000 end
-        local ok, err = pcall(step, dt)
-        if not ok then
-            stop("autopilot error: " .. tostring(err), "safe", "disengaged", false)
+        local before = #order
+        local ended = false
+        for _, s in ipairs(each()) do
+            if sessions[key(s.id)] == s then
+                local ok, err = pcall(step, s, dt)
+                if not ok then
+                    local why = "autopilot error: " .. tostring(err)
+                    -- the safe stop can fail the same way: then just drop the session (never block the other trains)
+                    if not pcall(stop, s, why, "safe", "disengaged", false) then
+                        remove_session(s)
+                        s.active, s.phase, s.reason, s.ended = false, "disengaged", why, os.time()
+                        pcall(record_last, status_of(s))
+                        util.log("autopilot: " .. why .. " loco " .. tostring(s.id))
+                    end
+                end
+                if sessions[key(s.id)] ~= s then ended = true end
+            end
         end
-        return sess == nil
+        return ended or #order < before
     end
 
-    -- A new world: drop everything without touching the (gone) loco.
+    -- A new world: drop everything without touching the (gone) locos.
     function M.reset(reason)
-        if sess then stop(reason or "world changed", "none", "disengaged", false) end
+        for _, s in ipairs(each()) do stop(s, reason or "world changed", "none", "disengaged", false) end
     end
 
     -- for tests

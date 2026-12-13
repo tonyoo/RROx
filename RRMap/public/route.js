@@ -528,6 +528,44 @@
         };
     }
 
+    // ---- XZX-39: overlap between two active routes ---------------------------------------------
+    // Track pieces (spline ids) a path drives over, each once, in path order.
+    function trackIds(path) {
+        var seen = {}, out = [];
+        ((path && path.segments) || []).forEach(function (s) {
+            var id = s.id != null ? String(s.id) : null;
+            if (id == null || seen[id]) return;
+            seen[id] = true;
+            out.push(id);
+        });
+        return out;
+    }
+    // Track pieces both paths use (ids, in pathA order).
+    function sharedTracks(pathA, pathB) {
+        var inB = {};
+        trackIds(pathB).forEach(function (id) { inB[id] = true; });
+        return trackIds(pathA).filter(function (id) { return inB[id]; });
+    }
+    // Switches both paths go through but need on different legs: [{ id, a, b, x, y }] (a / b = required state).
+    function conflictingSwitches(pathA, pathB) {
+        var need = {};
+        ((pathB && pathB.switches) || []).forEach(function (sw) {
+            var k = String(sw.id);
+            if (!(k in need)) need[k] = sw.required;
+        });
+        var done = {}, out = [];
+        ((pathA && pathA.switches) || []).forEach(function (sw) {
+            var k = String(sw.id);
+            if (done[k] || !(k in need)) return;
+            done[k] = true;
+            if (need[k] !== sw.required) out.push({ id: sw.id, a: sw.required, b: need[k], x: sw.x, y: sw.y });
+        });
+        return out;
+    }
+    function routeOverlap(pathA, pathB) {
+        return { shared: sharedTracks(pathA, pathB), conflicts: conflictingSwitches(pathA, pathB) };
+    }
+
     // ---- Grade profile ---------------------------------------------------------------------------
     // Samples the path every ~opts.step cm (default 500 = 5 m) in the direction of travel.
     // Grade (%) is smoothed over opts.window cm (default 1500 = 15 m, about a car length) to ignore
@@ -610,6 +648,7 @@
         CM_PER_FT: CM_PER_FT, GRADE_GENTLE: GRADE_GENTLE, GRADE_MODERATE: GRADE_MODERATE,
         buildGraph: buildGraph, snap: snap, tangentAt: tangentAt, findPath: findPath, routeFrom: routeFrom,
         switchPlan: switchPlan, gradeProfile: gradeProfile, exceedRanges: exceedRanges, gradeBand: gradeBand,
-        curveAt: curveAt, fmtDist: fmtDist, fmtFt: fmtFt, legState: legState
+        curveAt: curveAt, fmtDist: fmtDist, fmtFt: fmtFt, legState: legState,
+        trackIds: trackIds, sharedTracks: sharedTracks, conflictingSwitches: conflictingSwitches, routeOverlap: routeOverlap
     };
 });

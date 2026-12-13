@@ -654,6 +654,14 @@ return function(config, util, ipc)
         end
         return util.omap({ { "active", false } })
     end
+    -- XZX-39: every train on autopilot (plus recent ends, with their reasons), one entry per lead loco
+    local function autopilots_block()
+        if autopilot_mod and autopilot_mod.list_omap then
+            local ok, v = pcall(autopilot_mod.list_omap)
+            if ok and v then return v end
+        end
+        return util.arr({})
+    end
 
     -- XZX-37: multi-loco trains and their MU sync state (set by main.lua through set_mu)
     local mu_mod = nil
@@ -686,6 +694,7 @@ return function(config, util, ipc)
             { "turntables", util.arr({}) },
             { "ipc", ipc_block() },
             { "autopilot", autopilot_block() },
+            { "autopilots", autopilots_block() },
             { "mu", mu_block() },
         })
     end

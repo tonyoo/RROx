@@ -1592,6 +1592,8 @@
         else if (hit.kind === "engine") openEngine(hit.item);
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
+        // XZX-39: clicking a train that has a route focuses that route (only on a user pick, not on refresh)
+        if ((hit.kind === "engine" || hit.kind === "car") && routeUI && routeUI.focusTrain) routeUI.focusTrain(hit.item.id);
         else if (hit.kind === "facility") openFacility(hit.item);
         else openPlayer(hit.item);
     }
@@ -4235,7 +4237,7 @@
     };
     // ---- XZX-36: cruise control / auto-stop (status from the live world.autopilot block)
     var autopilotUI = window.RailAutopilotUI ? window.RailAutopilotUI.create({
-        getWorld: function () { return world; }, frameById: frameById, consistOf: consistOf,
+        getWorld: function () { return world; }, frameById: frameById, consistOf: consistOf, frameTitle: frameTitle,
         sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint
     }) : null;
     P.autopilot = autopilotUI;
@@ -4259,6 +4261,8 @@
             if (muUI) muUI.routeExtras(panel, ctx);
         },
         onRouteClear: autopilotUI ? autopilotUI.onRouteClear : null,
+        onRoutesClear: autopilotUI ? autopilotUI.onRoutesClear : null,
+        routeStatus: autopilotUI ? autopilotUI.routeStatus : null,
         centerOn: function (x, y) { if (follow) setFollow(null); view.cx = x; view.cy = y; dirty = true; draw(); }
     }) : null;
     P.route = routeUI;

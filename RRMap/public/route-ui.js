@@ -7,6 +7,8 @@
     var SVGNS = "http://www.w3.org/2000/svg";
     var BAND_COLOR = { gentle: "#5fe07a", moderate: "#f0b43c", steep: "#ff5a4a" };
     var ROUTE_COLOR = "#3fc1ff";
+    // XZX-39: one colour per active route (blue, orange, purple, teal, rose)
+    var PALETTE = ["#3fc1ff", "#ff9f40", "#b58cff", "#2ed3b7", "#ff6b9a"];
     var EXCEED_COLOR = "#ff3b6b";
     var LEG_NAMES = {
         right: ["Through", "Diverging right"],
@@ -47,9 +49,11 @@
         var bar = document.getElementById("bar");
         var graphCache = { src: null, graph: null };
         var mode = null;          // null | "train" | "dest"
-        var route = null;         // { trainId, flip, dest: { x, y, label }, result, plan, profile, at }
+        var route = null;         // the focused route: { key, color, trainId, flip, dest: { x, y, label }, result, plan, profile, at, lining }
+        var routes = [];          // XZX-39: every active route, at most one per train (route is one of these)
+        var seq = 0;
+        var shown = true;         // XZX-39: "Hide" folds the panel away; the routes stay on the map
         var role = { local: true, role: "full" };
-        var lining = null;        // { done, total, msg } while switch commands are running
         var lastWorld = null;
         var hoverIdx = -1;
 
@@ -76,13 +80,18 @@
         document.body.appendChild(panel);
 
         btn.addEventListener("click", function () {
-            if (mode || route) { clear(); return; }
+            if (mode) { cancelPick(); return; }
             var sel = host.getSelection && host.getSelection();
-            if (sel && (sel.kind === "engine" || sel.kind === "car")) startFor(sel.id);
-            else setMode("train");
+            if (sel && (sel.kind === "engine" || sel.kind === "car")) {
+                var mine = routeFor(sel.id);
+                if (mine && mine !== route) { focus(mine); return; }
+                if (!mine) { startFor(sel.id); return; }
+            }
+            if (routes.length && !shown) { shown = true; render(); return; }
+            setMode("train");
         });
         document.addEventListener("keydown", function (ev) {
-            if (ev.key === "Escape" && mode) { if (route && route.result) setMode(null); else clear(); }
+            if (ev.key === "Escape" && mode) cancelPick();
         });
 
         function setMode(m) {
@@ -93,17 +102,83 @@
             render();
             host.redraw();
         }
+        // ---- XZX-39: several routes, one per train ----
+        function trainIdsOf(frameId) {
+            var ids = {};
+            if (frameId == null) return ids;
+            ids[String(frameId)] = true;
+            var f = host.frameById(frameId);
+            var c = f && host.consistOf ? host.consistOf(f) : null;
+            ((c && c.cars) || []).forEach(function (car) { if (car && car.id != null) ids[String(car.id)] = true; });
+            return ids;
+        }
+        // The active route of the train frameId belongs to (its loco, tender or any car), or null.
+        function routeFor(frameId) {
+            if (frameId == null) return null;
+            var mine = trainIdsOf(frameId);
+            for (var i = 0; i < routes.length; i++) {
+                if (mine[String(routes[i].trainId)]) return routes[i];
+            }
+            return null;
+        }
+        function nextColor() {
+            var used = {};
+            routes.forEach(function (r) { used[r.color] = true; });
+            for (var i = 0; i < PALETTE.length; i++) if (!used[PALETTE[i]]) return PALETTE[i];
+            return PALETTE[routes.length % PALETTE.length];
+        }
+        function trainLabel(rt) {
+            var f = rt ? host.frameById(rt.trainId) : null;
+            return f ? host.frameTitle(f) : "train not found";
+        }
+        function focus(rt) {
+            if (!rt || routes.indexOf(rt) < 0) return;
+            route = rt;
+            hoverIdx = -1;
+            shown = true;
+            render();
+            host.redraw();
+        }
+        function removeRoute(rt) {
+            var i = routes.indexOf(rt);
+            if (i >= 0) routes.splice(i, 1);
+            if (route === rt) route = routes.length ? routes[routes.length - 1] : null;
+        }
+        // Clear the focused route (only that train's; the others stay).
         function clear() {
             var had = route;
-            route = null;
-            lining = null;
+            if (had) removeRoute(had);
             hoverIdx = -1;
             setMode(null);
-            host.setHint("Route cleared.");
-            if (had && host.onRouteClear) host.onRouteClear(had);   // XZX-36: offer to stop an auto-stop
+            host.setHint(had ? "Route cleared for " + trainLabel(had) + "." + (routes.length ? " " + routes.length + " other route" + (routes.length === 1 ? "" : "s") + " still shown." : "") : "Route cleared.");
+            // XZX-36: offer to stop an auto-stop, only that train's (a route without a destination never drove anything)
+            if (had && had.dest && host.onRouteClear) host.onRouteClear(had);
         }
+        function clearAll() {
+            var had = routes.slice();
+            routes = [];
+            route = null;
+            hoverIdx = -1;
+            setMode(null);
+            host.setHint("All routes cleared.");
+            var withDest = had.filter(function (r) { return !!r.dest; });
+            if (!withDest.length) return;
+            if (host.onRoutesClear) host.onRoutesClear(withDest);   // asks once for all the trains it would stop
+            else if (host.onRouteClear) withDest.forEach(function (r) { host.onRouteClear(r); });
+        }
+        // Esc / the Route button while picking: drop a route that never got a destination, else stop picking.
+        function cancelPick() {
+            if (route && !route.dest) { removeRoute(route); host.setHint("Route cancelled."); }
+            setMode(null);
+        }
+        // A new route for this train: replaces the train's own route (same colour), keeps every other train's.
         function startFor(frameId) {
-            route = { trainId: frameId, flip: false, dest: null, result: null };
+            var old = routeFor(frameId);
+            var rt = { key: ++seq, color: old ? old.color : nextColor(), trainId: frameId, flip: false, dest: null, result: null, lining: null };
+            if (old) routes[routes.indexOf(old)] = rt;
+            else routes.push(rt);
+            route = rt;
+            shown = true;
             setMode("dest");
         }
 
@@ -126,7 +201,8 @@
                 idFor: function (id) { return ids[id] != null ? ids[id] : id; }
             };
         }
-        function trainInfo() {
+        function trainInfo(rt) {
+            var route = rt || null;
             if (!route) return null;
             var f = host.frameById(route.trainId);
             if (!f) return null;
@@ -146,11 +222,12 @@
         }
 
         // Recompute the path (train position changes) and the lining plan (switch states change).
-        function compute(force) {
+        function compute(force) { computeRoute(route, force); }
+        function computeRoute(route, force) {
             if (!route || !route.dest) return;
             var g = graph();
             if (!g) { route.result = { error: "waiting for track data" }; return; }
-            var ti = trainInfo();
+            var ti = trainInfo(route);
             if (!ti || !ti.front || ti.front.x == null) { route.result = { error: "train not in the current snapshot" }; return; }
             var moved = !route.at || Math.hypot(ti.front.x - route.at.x, ti.front.y - route.at.y) > 500;
             var sw = switchIndex();
@@ -174,8 +251,9 @@
             var w = host.getWorld();
             if (w === lastWorld) return;
             lastWorld = w;
-            if (!route || !route.dest) return;
-            compute(false);
+            if (!routes.length) return;
+            routes.forEach(function (rt) { computeRoute(rt, false); });
+            if (!route || !shown) { host.redraw(); return; }
             // XZX-36: do not rebuild the panel under a field being typed in
             var a = document.activeElement;
             if (!(a && a.tagName === "INPUT" && panel.contains(a))) render();
@@ -218,7 +296,7 @@
             route.dest = { x: spot.x, y: spot.y, label: label, spot: ds, snapCm: snapCm };
             route.graph = g;
             route.result = null;
-            lining = null;
+            route.lining = null;
             compute(true);
             mode = null;
             document.body.classList.remove("route-picking");
@@ -236,21 +314,53 @@
             if (host.features().switches === false) return "Switch commands are turned off in this RRWorld build.";
             return "";
         }
+        // XZX-39: how the focused route meets every other active route: [{ rt, shared: [ids], conflicts: [...] }]
+        function overlapsOf(rt) {
+            var out = [];
+            if (!rt || !rt.result || rt.result.error) return out;
+            routes.forEach(function (o) {
+                if (o === rt || !o.result || o.result.error) return;
+                var ov = R.routeOverlap(rt.result, o.result);
+                if (ov.shared.length || ov.conflicts.length) out.push({ rt: o, shared: ov.shared, conflicts: ov.conflicts });
+            });
+            return out;
+        }
+        function overlapText(o) {
+            var parts = [];
+            if (o.shared.length) parts.push(o.shared.length + " shared track piece" + (o.shared.length === 1 ? "" : "s"));
+            if (o.conflicts.length) parts.push(o.conflicts.length + " conflicting switch" + (o.conflicts.length === 1 ? "" : "es"));
+            return "Overlap with " + trainLabel(o.rt) + ": " + parts.join(", ");
+        }
         function lineSwitches() {
-            if (!route || !route.plan || lining) return;
-            var cmds = route.plan.commands.slice();
+            var rt = route;
+            if (!rt || !rt.plan || (rt.lining && !rt.lining.finished)) return;
+            var cmds = rt.plan.commands.slice();
             if (!cmds.length) return;
             var why = lineWhy();
             if (why) { host.setHint(why); return; }
-            lining = { done: 0, total: cmds.length, msg: "Lining " + cmds.length + " switch" + (cmds.length === 1 ? "" : "es") + "\u2026", failed: false };
+            // XZX-39: lining a switch another active route needs the other way would unline that train's path
+            var hit = [], who = {};
+            overlapsOf(rt).forEach(function (o) {
+                o.conflicts.forEach(function (c) { (who[String(c.id)] = who[String(c.id)] || []).push(trainLabel(o.rt)); });
+            });
+            rt.plan.misaligned.forEach(function (e) { if (who[String(e.id)]) hit = hit.concat(who[String(e.id)]); });
+            var nHit = rt.plan.misaligned.filter(function (e) { return !!who[String(e.id)]; }).length;
+            if (hit.length) {
+                var names = hit.filter(function (n, k) { return hit.indexOf(n) === k; }).join(", ");
+                var msg = nHit + " of these switch" + (nHit === 1 ? " is" : "es are") + " also on the route of " + names +
+                    ", lined the other way. Lining them now unlines that train's path. Line anyway?";
+                var go = typeof window.confirm === "function" ? window.confirm(msg) : false;
+                if (!go) { host.setHint("Switch lining cancelled (conflicts with " + names + ")."); return; }
+            }
+            var lining = rt.lining = { done: 0, total: cmds.length, msg: "Lining " + cmds.length + " switch" + (cmds.length === 1 ? "" : "es") + "\u2026", failed: false };
             render();
             var next = function () {
-                if (!lining) return;
+                if (rt.lining !== lining) return;
                 if (!cmds.length) { lining.msg = "Lined " + lining.done + " of " + lining.total + "."; lining.finished = true; render(); return; }
                 var c = cmds.shift();
                 Promise.resolve(host.sendCommand(c.cmd, c.args, {
                     onAck: function (ev) {
-                        if (!lining) return;
+                        if (rt.lining !== lining) return;
                         if (ev && ev.ok) { lining.done++; lining.msg = "Lined " + lining.done + " of " + lining.total + "\u2026"; render(); next(); }
                         else {
                             lining.failed = true; lining.finished = true;
@@ -258,12 +368,8 @@
                             render();
                         }
                     }
-                })).then(function (res) {
-                    if (res == null && lining && !lining.finished && !lining.failed && lining.done < lining.total) {
-                        // refused before it was sent; onAck already reported it
-                    }
-                }).catch(function (e) {
-                    if (!lining) return;
+                })).catch(function (e) {
+                    if (rt.lining !== lining) return;
                     lining.failed = true; lining.finished = true; lining.msg = "Stopped: " + (e && e.message ? e.message : "request failed");
                     render();
                 });
@@ -290,16 +396,59 @@
             return b;
         }
 
+        // XZX-39: route status for a pill (short)
+        function routeStatus(rt) {
+            if (!rt.dest) return mode === "dest" && rt === route ? "picking" : "no destination";
+            var r = rt.result;
+            if (!r) return "\u2026";
+            if (r.error) return "no route";
+            var mis = rt.plan ? rt.plan.misaligned.length : 0;
+            var ap = host.routeStatus ? host.routeStatus(rt) : "";
+            return R.fmtDist(r.length) + (mis ? " \u00b7 " + mis + " to line" : " \u00b7 lined") + (ap ? " \u00b7 " + ap : "");
+        }
+        // Switcher bar: one coloured pill per route (click focuses), Clear route (focused), Clear all (2+).
+        function switcher() {
+            var bar2 = el("div", "route-switcher");
+            routes.forEach(function (rt) {
+                var pill = el("button", "route-pill" + (rt === route ? " focused" : ""));
+                pill.type = "button";
+                pill.setAttribute("aria-pressed", rt === route ? "true" : "false");
+                pill.style.borderColor = rt.color;
+                var dot = el("i");
+                dot.style.background = rt.color;
+                pill.appendChild(dot);
+                pill.appendChild(el("b", null, trainLabel(rt)));
+                pill.appendChild(el("span", null, routeStatus(rt)));
+                pill.title = "Show the route of " + trainLabel(rt);
+                pill.addEventListener("click", function () { if (rt !== route) { if (mode) setMode(null); focus(rt); } });
+                bar2.appendChild(pill);
+            });
+            var acts = el("div", "actions");
+            button(acts, "Clear route", clear, { title: "Clear the route of " + trainLabel(route) + " only" });
+            if (routes.length > 1) button(acts, "Clear all", clearAll, { title: "Clear all " + routes.length + " routes" });
+            button(acts, "+ Another train", function () { setMode("train"); }, { title: "Route another train; its route is added in its own colour" });
+            bar2.appendChild(acts);
+            panel.appendChild(bar2);
+            // overlap / conflict warning for the focused route
+            overlapsOf(route).forEach(function (o) {
+                var w = el("p", "route-overlap " + (o.conflicts.length ? "conflict" : "shared"), overlapText(o));
+                w.style.borderLeftColor = o.rt.color;
+                panel.appendChild(w);
+            });
+        }
+
         function render() {
-            btn.setAttribute("aria-pressed", mode || route ? "true" : "false");
-            if (!route) { panel.hidden = true; panel.textContent = ""; return; }
+            btn.setAttribute("aria-pressed", mode || routes.length ? "true" : "false");
+            btn.textContent = routes.length > 1 ? "Routes (" + routes.length + ")" : "Route";
+            if (!route || !shown) { panel.hidden = true; panel.textContent = ""; return; }
             panel.hidden = false;
             panel.textContent = "";
             var head = el("div", "route-head");
-            head.appendChild(el("h2", null, "Route"));
-            button(head, "Close", clear, { title: "Clear the route" });
+            head.appendChild(el("h2", null, routes.length > 1 ? "Routes" : "Route"));
+            button(head, "Hide", function () { shown = false; render(); }, { title: "Fold this panel away; the routes stay on the map (the Route button brings it back)" });
             panel.appendChild(head);
-            var ti = route.train || trainInfo();
+            switcher();
+            var ti = route.train || trainInfo(route);
             var f = host.frameById(route.trainId);
             row(panel, "From", f ? host.frameTitle(f) + (ti && ti.cars > 1 ? " (train of " + ti.cars + ")" : "") : "train not found");
             if (!route.dest) {
@@ -355,17 +504,17 @@
             var viewOnly = !role.local && role.role !== "full";
             if (!viewOnly) {
                 var lb = button(acts, nMis ? "Line " + nMis + " switch" + (nMis === 1 ? "" : "es") : "All switches lined", lineSwitches,
-                    { cls: "primary", disabled: !nMis || !!why || (lining && !lining.finished), title: why || "Sends one switch command per misaligned switch, in route order, waiting for each ack" });
+                    { cls: "primary", disabled: !nMis || !!why || (route.lining && !route.lining.finished), title: why || "Sends one switch command per misaligned switch, in route order, waiting for each ack" });
                 lb.id = "route-line";
             }
-            button(acts, "Flip direction", function () { route.flip = !route.flip; lining = null; compute(true); render(); host.redraw(); },
+            button(acts, "Flip direction", function () { route.flip = !route.flip; route.lining = null; compute(true); render(); host.redraw(); },
                 { title: "Route from the other end of the train" });
             button(acts, "New destination", function () { setMode("dest"); });
             button(acts, "Clear route", clear);
             panel.appendChild(acts);
             if (viewOnly) panel.appendChild(el("p", "route-note", "View-only link: you can trace routes but not line switches."));
             else if (why && nMis) panel.appendChild(el("p", "route-note", why));
-            if (lining) panel.appendChild(el("p", "route-note" + (lining.failed ? " missing" : ""), lining.msg));
+            if (route.lining) panel.appendChild(el("p", "route-note" + (route.lining.failed ? " missing" : ""), route.lining.msg));
             if (host.routeExtras) host.routeExtras(panel, { route: route, trainInfo: ti, role: role });   // XZX-36 auto-stop
             // grade
             if (p && p.points.length > 1) {
@@ -487,9 +636,40 @@
             }
             ctx.stroke();
         }
+        // Other (unfocused) routes: their own colour, thinner, under the focused one; start dot + destination flag.
+        function drawOther(rt, ctx) {
+            if (!rt.profile || !rt.result || rt.result.error) return;
+            var pts = rt.profile.points;
+            if (pts.length < 2) return;
+            ctx.save();
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.globalAlpha = 0.85;
+            ctx.strokeStyle = "rgba(8,14,20,0.7)";
+            ctx.lineWidth = 7;
+            strokePts(ctx, pts, 0, pts.length - 1);
+            ctx.strokeStyle = rt.color;
+            ctx.lineWidth = 3.5;
+            strokePts(ctx, pts, 0, pts.length - 1);
+            ctx.restore();
+        }
+        function drawFlag(ctx, z, color, size) {
+            var k = size || 1;
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = "#0b1410";
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.moveTo(z.sx, z.sy); ctx.lineTo(z.sx, z.sy - 22 * k); ctx.lineTo(z.sx + 13 * k, z.sy - 17 * k); ctx.lineTo(z.sx, z.sy - 12 * k);
+            ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.beginPath(); ctx.arc(z.sx, z.sy, 3.5 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
         function drawPath() {
+            if (!routes.length) return;
+            var ctx = host.ctx;
+            routes.forEach(function (rt) { if (rt !== route) drawOther(rt, ctx); });
             if (!route || !route.profile || !route.result || route.result.error) return;
-            var ctx = host.ctx, pts = route.profile.points;
+            var color = route.color || ROUTE_COLOR;
+            var pts = route.profile.points;
             if (pts.length < 2) return;
             ctx.save();
             ctx.lineCap = "round";
@@ -497,7 +677,7 @@
             ctx.strokeStyle = "rgba(8,14,20,0.85)";
             ctx.lineWidth = 9;
             strokePts(ctx, pts, 0, pts.length - 1);
-            ctx.strokeStyle = ROUTE_COLOR;
+            ctx.strokeStyle = color;
             ctx.lineWidth = 4.5;
             strokePts(ctx, pts, 0, pts.length - 1);
             (route.profile.exceed || []).forEach(function (e) {
@@ -527,9 +707,19 @@
             ctx.restore();
         }
         function drawMarks() {
-            if (!route) return;
+            if (!routes.length) return;
             var ctx = host.ctx;
             ctx.save();
+            // XZX-39: the other routes' start dot + destination flag in their colours
+            routes.forEach(function (rt) {
+                if (rt === route || !rt.profile || !rt.result || rt.result.error || !rt.profile.points.length) return;
+                var p2 = rt.profile.points;
+                var a2 = host.worldToScreen(p2[0].x, p2[0].y), z2 = host.worldToScreen(p2[p2.length - 1].x, p2[p2.length - 1].y);
+                ctx.lineWidth = 2; ctx.strokeStyle = "#0b1410"; ctx.fillStyle = rt.color;
+                ctx.beginPath(); ctx.arc(a2.sx, a2.sy, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                drawFlag(ctx, z2, rt.color, 0.85);
+            });
+            if (!route) { ctx.restore(); return; }
             var r = route.result;
             if (r && !r.error && route.profile && route.profile.points.length) {
                 var pts = route.profile.points;
@@ -539,11 +729,18 @@
                 ctx.fillStyle = "#5fe07a";
                 ctx.beginPath(); ctx.arc(a.sx, a.sy, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
                 // destination flag
-                ctx.fillStyle = ROUTE_COLOR;
-                ctx.beginPath();
-                ctx.moveTo(z.sx, z.sy); ctx.lineTo(z.sx, z.sy - 22); ctx.lineTo(z.sx + 13, z.sy - 17); ctx.lineTo(z.sx, z.sy - 12);
-                ctx.closePath(); ctx.fill(); ctx.stroke();
-                ctx.beginPath(); ctx.arc(z.sx, z.sy, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                drawFlag(ctx, z, route.color || ROUTE_COLOR, 1);
+                // XZX-39: switches another active route needs the other way: amber ring with "!"
+                overlapsOf(route).forEach(function (o) {
+                    o.conflicts.forEach(function (c) {
+                        if (c.x == null) return;
+                        var q = host.worldToScreen(c.x, c.y);
+                        ctx.beginPath(); ctx.arc(q.sx, q.sy, 14, 0, Math.PI * 2);
+                        ctx.strokeStyle = "#ffb020"; ctx.lineWidth = 3; ctx.stroke();
+                        ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                        ctx.fillStyle = "#ffb020"; ctx.fillText("!", q.sx + 15, q.sy - 13);
+                    });
+                });
                 // switches: green = lined for the route, red = lined against, amber = unknown; number = order on the route
                 (route.plan ? route.plan.switches : []).forEach(function (s) {
                     var p = host.worldToScreen(s.x, s.y);
@@ -573,11 +770,14 @@
         function addTrainButton(parent, item) {
             if (!item || !item.id) return;
             var box = el("div", "actions route-actions");
-            button(box, route && route.trainId === item.id ? "Route: pick new destination" : "Route from this train", function () {
-                if (route && route.trainId === item.id) setMode("dest");
+            var mine = routeFor(item.id);
+            button(box, mine ? "Route: pick new destination" : (routes.length ? "Add route for this train" : "Route from this train"), function () {
+                var cur = routeFor(item.id);
+                if (cur) { route = cur; shown = true; setMode("dest"); }
                 else startFor(item.id);
                 render();
-            }, { title: "Trace a route from this train's front to a spot you click, line its switches and see the grade profile" });
+            }, { title: mine ? "Pick a new destination for this train's route (the other trains' routes stay)" :
+                "Trace a route from this train's front to a spot you click, line its switches and see the grade profile" + (routes.length ? " (added next to the " + routes.length + " route" + (routes.length === 1 ? "" : "s") + " already shown)" : "") });
             parent.appendChild(box);
         }
 
@@ -590,7 +790,16 @@
             clear: clear,
             // Programmatic use (and tests): route a train to a world spot.
             routeTo: function (frameId, x, y, label, snapCm) { startFor(frameId); return setDest({ x: x, y: y }, label || "Track", snapCm || 20000); },
-            state: function () { return { mode: mode, route: route, lining: lining }; }
+            state: function () { return { mode: mode, route: route, routes: routes.slice(), lining: route ? route.lining : null, shown: shown }; },
+            // XZX-39
+            routes: function () { return routes.slice(); },
+            routeFor: routeFor,
+            focusTrain: function (frameId) { var rt = routeFor(frameId); if (rt && rt !== route && !mode) { focus(rt); return true; } return false; },
+            focus: function (rt) { if (typeof rt === "number") rt = routes.filter(function (r) { return r.key === rt; })[0]; focus(rt); },
+            clearAll: clearAll,
+            overlaps: function (rt) { return overlapsOf(rt || route); },
+            lineSwitches: lineSwitches,
+            render: render
         };
     }
 

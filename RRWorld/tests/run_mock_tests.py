@@ -23,9 +23,10 @@ def lua_lit(v):
     if isinstance(v, str): return '"%s"' % v
     return repr(v)
 import re
-# XZX-36 added world.autopilot and features.autopilot, XZX-37 world.mu and features.mu_sync; strip them so the
-# XZX-32 comparison still holds.
+# XZX-36 added world.autopilot and features.autopilot, XZX-37 world.mu and features.mu_sync, XZX-39
+# world.autopilots; strip them so the XZX-32 comparison still holds.
 def norm(s):
+    s = re.sub(r',"autopilots":\[[^\[\]]*\]', '', s)
     s = re.sub(r',"autopilot":\{[^{}]*\}', '', s)
     s = re.sub(r',"mu":\{[^{}]*\}', '', s)
     s = re.sub(r',"mu_sync":(true|false)', '', s)
