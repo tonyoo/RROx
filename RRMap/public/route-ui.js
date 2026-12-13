@@ -94,11 +94,13 @@
             host.redraw();
         }
         function clear() {
+            var had = route;
             route = null;
             lining = null;
             hoverIdx = -1;
             setMode(null);
             host.setHint("Route cleared.");
+            if (had && host.onRouteClear) host.onRouteClear(had);   // XZX-36: offer to stop an auto-stop
         }
         function startFor(frameId) {
             route = { trainId: frameId, flip: false, dest: null, result: null };
@@ -174,7 +176,9 @@
             lastWorld = w;
             if (!route || !route.dest) return;
             compute(false);
-            render();
+            // XZX-36: do not rebuild the panel under a field being typed in
+            var a = document.activeElement;
+            if (!(a && a.tagName === "INPUT" && panel.contains(a))) render();
             host.redraw();
         }
         setInterval(tick, 500);
@@ -362,6 +366,7 @@
             if (viewOnly) panel.appendChild(el("p", "route-note", "View-only link: you can trace routes but not line switches."));
             else if (why && nMis) panel.appendChild(el("p", "route-note", why));
             if (lining) panel.appendChild(el("p", "route-note" + (lining.failed ? " missing" : ""), lining.msg));
+            if (host.routeExtras) host.routeExtras(panel, { route: route, trainInfo: ti, role: role });   // XZX-36 auto-stop
             // grade
             if (p && p.points.length > 1) {
                 var g = el("div", "route-grade");

@@ -619,6 +619,7 @@ return function(config, util, ipc)
             { "teleport_car", config.allow_teleport_car and true or false },
             { "rescue_car", config.allow_rescue_car == true },
             { "uncouple", config.allow_uncouple ~= false },
+            { "autopilot", config.allow_autopilot ~= false },
         })
     end
 
@@ -634,6 +635,16 @@ return function(config, util, ipc)
             { "last_done_id", done or 0 },
             { "event_seq", ev or 0 },
         })
+    end
+
+    -- XZX-36: status of the cruise control / auto-stop (set by main.lua through set_autopilot)
+    local autopilot_mod = nil
+    local function autopilot_block()
+        if autopilot_mod then
+            local ok, v = pcall(autopilot_mod.status_omap)
+            if ok and v then return v end
+        end
+        return util.omap({ { "active", false } })
     end
 
     local function shell(gm, in_menu, grace, world)
@@ -656,6 +667,7 @@ return function(config, util, ipc)
             { "facilities", util.arr({}) },
             { "turntables", util.arr({}) },
             { "ipc", ipc_block() },
+            { "autopilot", autopilot_block() },
         })
     end
 
@@ -1022,6 +1034,10 @@ return function(config, util, ipc)
             ))
             util.log(perf_line())
         end
+    end
+
+    function M.set_autopilot(ap)
+        autopilot_mod = ap
     end
 
     function M.boot_id()

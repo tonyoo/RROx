@@ -1,0 +1,178 @@
+// XZX-36: pure logic for cruise control and auto-stop (no DOM). Used by autopilot-ui.js and the Node tests.
+// Units: the map shows mph and feet; the command carries m/s (target_ms) and game centimetres (points, stop_cm),
+// which is what RRWorld's autopilot.lua reads (VelocityMetersPerSecond, actor positions in cm).
+(function (root) {
+    "use strict";
+    var MPH_PER_MS = 2.2369363;
+    var CM_PER_FT = 30.48;
+    var MAX_POINTS = 480;        // keeps the inbox line well under the 16 KB cap
+    var SIMPLIFY_CM = 30;        // Douglas-Peucker tolerance for the route polyline
+
+    function msToMph(ms) { return Number(ms) * MPH_PER_MS; }
+    function mphToMs(mph) { return Number(mph) / MPH_PER_MS; }
+    function num(v) { var n = Number(v); return isFinite(n) ? n : null; }
+
+    function dist2d(a, b) { return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); }
+    function polyLength(pts) {
+        var L = 0;
+        for (var i = 1; i < pts.length; i++) L += dist2d(pts[i - 1], pts[i]);
+        return L;
+    }
+
+    // Douglas-Peucker on x/y (z rides along). Iterative, keeps the first and last point.
+    function simplify(pts, tol) {
+        if (!pts || pts.length <= 2) return (pts || []).slice();
+        var keep = new Uint8Array(pts.length);
+        keep[0] = 1; keep[pts.length - 1] = 1;
+        var stack = [[0, pts.length - 1]];
+        while (stack.length) {
+            var seg = stack.pop(), a = seg[0], b = seg[1];
+            var A = pts[a], B = pts[b];
+            var dx = B.x - A.x, dy = B.y - A.y, L2 = dx * dx + dy * dy;
+            var best = -1, bi = -1;
+            for (var i = a + 1; i < b; i++) {
+                var P = pts[i], d;
+                if (L2 === 0) d = dist2d(P, A);
+                else {
+                    var t = Math.max(0, Math.min(1, ((P.x - A.x) * dx + (P.y - A.y) * dy) / L2));
+                    d = Math.sqrt(Math.pow(P.x - (A.x + dx * t), 2) + Math.pow(P.y - (A.y + dy * t), 2));
+                }
+                // keep grade changes too: a point whose height is off the straight line by > 20 cm stays
+                var za = num(A.z) || 0, zb = num(B.z) || 0, zp = num(P.z) || 0;
+                var tz = L2 === 0 ? 0 : Math.max(0, Math.min(1, ((P.x - A.x) * dx + (P.y - A.y) * dy) / L2));
+                var dz = Math.abs(zp - (za + (zb - za) * tz));
+                d = Math.max(d, dz * (SIMPLIFY_CM / 20));
+                if (d > best) { best = d; bi = i; }
+            }
+            if (best > tol && bi > 0) { keep[bi] = 1; stack.push([a, bi]); stack.push([bi, b]); }
+        }
+        var out = [];
+        for (var k = 0; k < pts.length; k++) if (keep[k]) out.push(pts[k]);
+        return out;
+    }
+
+    // Simplify until the polyline fits in maxPoints (doubling the tolerance).
+    function fitPoints(pts, maxPoints, tol) {
+        tol = tol || SIMPLIFY_CM;
+        var out = simplify(pts, tol);
+        while (out.length > maxPoints && tol < 100000) { tol *= 2; out = simplify(pts, tol); }
+        return { points: out, tol: tol };
+    }
+
+    function frameMass(f) {
+        return (num(f && f.mass_kg) || 0) + (num(f && f.freight_mass_kg) || 0);
+    }
+
+    // The loco that drives the train: the consist's lead if it is a loco, else the first loco in it.
+    function pickLoco(cars, lead) {
+        if (lead && lead.loco) return lead;
+        for (var i = 0; i < (cars || []).length; i++) if (cars[i] && cars[i].loco) return cars[i];
+        return null;
+    }
+
+    // "N switches lined against route - line switches first", or "" when the route is clear.
+    function misalignedWarning(plan) {
+        var n = plan && plan.misaligned ? plan.misaligned.length : 0;
+        if (!n) return "";
+        return n + " switch" + (n === 1 ? "" : "es") + " lined against route \u2014 line switches first";
+    }
+
+    // Who may drive: the local browser, or a full-control share link. View-only links see the status only.
+    function canControl(role) {
+        return !!(role && (role.local || role.role === "full"));
+    }
+
+    // Build the auto-stop command from route-ui's state.
+    //   route: { result, plan, profile, flip }   cars: consist cars in route order (cars[0] = the routed end)
+    //   loco: the frame that will drive          targetMs: m/s          tolCm: stop zone (default 300)
+    // The polyline runs from the loco along its own train to the routed end, then along the route. The loco has
+    // to travel (total - chain) for the routed end to reach the destination: that is stop_cm.
+    function buildAutoStop(o) {
+        var route = o.route, cars = o.cars || [], loco = o.loco;
+        if (!route || !route.result || route.result.error) return { error: "trace a route first" };
+        if (route.result.reversed) return { error: "the route starts by backing up; use Flip direction so it heads out from the end that leads" };
+        var warn = misalignedWarning(route.plan);
+        if (warn) return { error: warn };
+        if (route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
+        var prof = route.profile && route.profile.points;
+        if (!prof || prof.length < 2) return { error: "route profile not ready" };
+        if (!loco || !loco.loco) return { error: "no locomotive in this train" };
+        var li = -1;
+        for (var i = 0; i < cars.length; i++) if (cars[i] && cars[i].id === loco.id) { li = i; break; }
+        if (li < 0) return { error: "the locomotive is not in the routed train" };
+        var chain = [];
+        for (var j = li; j >= 0; j--) {
+            var c = cars[j];
+            if (c.x == null || c.y == null) return { error: "a car of the train has no position" };
+            chain.push({ x: Number(c.x), y: Number(c.y), z: num(c.z) || 0 });
+        }
+        var rest = prof.map(function (p) { return { x: Number(p.x), y: Number(p.y), z: num(p.z) || 0 }; });
+        var fit = fitPoints(rest, Math.max(10, (o.maxPoints || MAX_POINTS) - chain.length));
+        var all = chain.concat(fit.points);
+        var chainLen = polyLength(chain);
+        var total = polyLength(all);
+        var stop = total - chainLen;
+        if (!(stop > 0)) return { error: "already at the destination" };
+        var target = num(o.targetMs);
+        if (target == null || target < 0.5) return { error: "set a target speed first" };
+        var trainKg = 0;
+        cars.forEach(function (c) { trainKg += frameMass(c); });
+        var locoKg = frameMass(loco);
+        var tender = cars[li + 1] && cars[li + 1].is_tender ? cars[li + 1] : (cars[li - 1] && cars[li - 1].is_tender ? cars[li - 1] : null);
+        if (tender) locoKg += frameMass(tender);
+        var args = {
+            action: "engage", id: loco.id, mode: "auto_stop", target_ms: Math.round(target * 100) / 100,
+            points: all.map(function (p) { return [Math.round(p.x), Math.round(p.y), Math.round(p.z)]; }),
+            stop_cm: Math.round(stop), tol_cm: Math.round(o.tolCm || 300),
+        };
+        if (trainKg > 0) args.train_mass_kg = Math.round(trainKg);
+        if (locoKg > 0) args.loco_mass_kg = Math.round(locoKg);
+        return { args: args, chainCm: chainLen, stopCm: stop, simplifyCm: fit.tol, bytes: JSON.stringify(args).length };
+    }
+
+    function buildCruise(locoId, targetMs) {
+        var t = num(targetMs);
+        if (!locoId) return { error: "no locomotive" };
+        if (t == null || t < 0.5) return { error: "set a target speed first" };
+        return { args: { action: "engage", id: String(locoId), mode: "cruise", target_ms: Math.round(t * 100) / 100 } };
+    }
+
+    function fmtFeet(cm) {
+        var ft = Number(cm) / CM_PER_FT;
+        if (!isFinite(ft)) return "";
+        if (ft >= 5280 * 0.5) return (ft / 5280).toFixed(2) + " mi";
+        return Math.round(ft).toLocaleString("en-US") + " ft";
+    }
+
+    // Badge text for world.autopilot as it concerns one loco (or any loco when id is omitted).
+    //   -> { active, text, cls } ; cls: "on" | "arrived" | "off" | "stopped"
+    function statusFor(ap, id, nowSec) {
+        if (!ap || (!ap.active && !ap.phase)) return { active: false, text: "Autopilot off", cls: "off" };
+        var mine = !id || !ap.id || String(ap.id).toUpperCase() === String(id).toUpperCase();
+        if (!mine) {
+            if (ap.active) return { active: false, other: true, text: "Autopilot is driving another loco", cls: "off" };
+            return { active: false, text: "Autopilot off", cls: "off" };
+        }
+        var mode = ap.mode === "auto_stop" ? "Auto-stop" : "Cruise";
+        if (ap.active) {
+            var parts = [mode];
+            if (ap.target_ms != null) parts.push(Math.round(msToMph(ap.target_ms)) + " mph");
+            if (ap.mode === "auto_stop" && ap.remaining_cm != null) parts.push(fmtFeet(Math.max(0, ap.remaining_cm)) + " to go");
+            parts.push(ap.phase || "");
+            return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : "on" };
+        }
+        var ago = nowSec && ap.ended ? nowSec - ap.ended : 0;
+        var reason = ap.reason ? " \u2014 " + ap.reason : "";
+        if (ap.phase === "arrived") return { active: false, text: mode + " arrived" + reason, cls: "arrived", ago: ago };
+        return { active: false, text: mode + " off" + reason, cls: /override|map/.test(ap.reason || "") ? "off" : "stopped", ago: ago };
+    }
+
+    var api = {
+        MPH_PER_MS: MPH_PER_MS, MAX_POINTS: MAX_POINTS, SIMPLIFY_CM: SIMPLIFY_CM,
+        msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,
+        pickLoco: pickLoco, misalignedWarning: misalignedWarning, canControl: canControl,
+        buildAutoStop: buildAutoStop, buildCruise: buildCruise, statusFor: statusFor, fmtFeet: fmtFeet
+    };
+    if (typeof module !== "undefined" && module.exports) module.exports = api;
+    if (root) root.RailAutopilot = api;
+})(typeof window !== "undefined" ? window : null);

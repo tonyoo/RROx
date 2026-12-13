@@ -28,7 +28,8 @@ return {
     max_tracks = 4000,
     max_actors = 2000,
     command_stale_seconds = 120,
-    max_line_bytes = 4096,
+    -- XZX-36: an auto-stop command carries the route as up to ~600 points, so lines may be up to 16 KB.
+    max_line_bytes = 16384,
     inbox_cap_bytes = 1048576,
     events_cap_bytes = 1048576,
     save_slot = "RRLink1",
@@ -47,4 +48,28 @@ return {
     rescue_uncouple_state = false,
     -- Host-only Uncouple front / Uncouple rear buttons. Independent of allow_rescue_car. Restart after changing.
     allow_uncouple = true,
+    -- XZX-36 cruise control and auto-stop at a route destination (host only, one loco at a time). The autopilot
+    -- moves only the regulator and the brake, never the reverser, and lets go the moment a player moves a lever.
+    allow_autopilot = true,
+    autopilot_tick_ms = 200,            -- control step while engaged (nothing runs while no autopilot is engaged)
+    autopilot_max_ms = 20,              -- highest target speed accepted (m/s; 20 m/s = 45 mph)
+    autopilot_decel_ms2 = 0.15,         -- braking assumed for the stopping curve (m/s^2); lowered for heavy trains,
+                                        -- downhill grades, and by what braking actually achieves
+    autopilot_min_decel_ms2 = 0.03,
+    autopilot_creep_ms = 0.9,           -- speed for the last stretch into the stop zone
+    autopilot_stop_tolerance_cm = 300,  -- stop zone around the destination
+    autopilot_brake_lead_s = 2,         -- full brake this many seconds of travel early (air brakes take time to bite)
+    autopilot_off_route_cm = 1500,      -- farther than this from the route for 5 steps = safe stop
+    autopilot_safe_brake = 0.8,         -- brake applied by a safety stop
+    autopilot_override_eps = 0.06,      -- a lever moved by more than this = manual override
+    autopilot_band_ms = 0.25,           -- speed dead band around the target
+    autopilot_reg_up_per_s = 0.12,
+    autopilot_reg_down_per_s = 0.35,
+    autopilot_brake_up_per_s = 0.15,
+    autopilot_brake_release_per_s = 0.5,
+    autopilot_slip_cut = 0.6,           -- on wheel slip the regulator drops to this share at once
+    autopilot_slip_hold_s = 1.5,
+    autopilot_slip_recover_per_s = 0.03,
+    autopilot_stuck_s = 20,             -- regulator wide open and not moving this long = safe stop
+    autopilot_derail_tilt_deg = 20,     -- loco pitched or rolled more than this = derailed, safe stop
 }

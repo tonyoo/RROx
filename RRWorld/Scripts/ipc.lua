@@ -378,7 +378,8 @@ return function(config, util)
 
         local ran = false
         local pending_ids = false
-        local max_line = config.max_line_bytes or 4096
+        -- XZX-36: at least 16 KB (an auto-stop line carries its route), also with a config.lua kept from an older install
+        local max_line = math.max(tonumber(config.max_line_bytes) or 0, 16384)
         local stale_s = config.command_stale_seconds or 120
         local start_at = 1
         while start_at <= #text do
@@ -390,7 +391,15 @@ return function(config, util)
                 if #line > max_line then
                     util.log("inbox line too long (" .. tostring(#line) .. ")")
                 else
-                    local ok, obj = pcall(M.decode, line)
+                    -- XZX-36: a line that is already done is skipped without decoding it (the inbox is re-read
+                    -- every second, and an auto-stop line carries a route of several KB)
+                    local quick = tonumber(line:match('^{"v":%d+,"id":(%d+),'))
+                    local ok, obj
+                    if quick and quick <= seq.last_done_id then
+                        ok, obj = true, { id = quick }
+                    else
+                        ok, obj = pcall(M.decode, line)
+                    end
                     local id = ok and type(obj) == "table" and tonumber(obj.id) or nil
                     if not id then
                         util.log("inbox bad line")
@@ -427,7 +436,9 @@ return function(config, util)
                 if not nl then break end
                 local line = text:sub(start_at, nl - 1)
                 start_at = nl + 1
-                local ok, obj = pcall(M.decode, line)
+                local quick = tonumber(line:match('^{"v":%d+,"id":(%d+),'))
+                local ok, obj
+                if quick then ok, obj = true, { id = quick } else ok, obj = pcall(M.decode, line) end
                 local id = ok and type(obj) == "table" and tonumber(obj.id) or nil
                 if id and id > seq.last_done_id then
                     keep = true

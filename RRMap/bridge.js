@@ -10,6 +10,49 @@ const { EventEmitter } = require("events");
 const CONTROLS = new Set(["regulator", "brake", "reverser", "whistle", "handvalve", "generator"]);
 const RESCUE_MODES = new Set(["rerail_nearest", "rerail_first", "respawn"]);
 const NAME_MAX = 40;
+// XZX-36: an auto-stop command carries its route (up to AP_MAX_POINTS points), so inbox lines may be up to 16 KB.
+// RRWorld's config.max_line_bytes must be at least this (16384 since XZX-36).
+const LINE_MAX = 16384;
+const AP_MAX_POINTS = 600;
+const AP_MAX_MS = 25;
+
+function autopilotArgs(args, hexId) {
+    const action = String(args.action || "");
+    if (action === "disengage") {
+        const out = { action: "disengage" };
+        if (args.id != null && args.id !== "") out.id = hexId(args.id);
+        return out;
+    }
+    if (action !== "engage") throw new Error("bad autopilot action");
+    const mode = String(args.mode || "");
+    if (mode !== "cruise" && mode !== "auto_stop") throw new Error("bad autopilot mode");
+    const target = Number(args.target_ms);
+    if (!Number.isFinite(target) || target < 0.5 || target > AP_MAX_MS) throw new Error("bad target speed");
+    const out = { action: "engage", id: hexId(args.id), mode: mode, target_ms: Math.round(target * 100) / 100 };
+    if (mode === "auto_stop") {
+        const pts = args.points;
+        if (!Array.isArray(pts) || pts.length < 2 || pts.length > AP_MAX_POINTS) throw new Error("bad route points (2.." + AP_MAX_POINTS + ")");
+        out.points = pts.map(function (p) {
+            if (!Array.isArray(p) || p.length < 2 || p.length > 3) throw new Error("bad route point");
+            const xyz = [Number(p[0]), Number(p[1]), Number(p[2] == null ? 0 : p[2])];
+            if (!xyz.every(function (v) { return Number.isFinite(v) && Math.abs(v) < 1e8; })) throw new Error("bad route point");
+            return xyz.map(Math.round);
+        });
+        const stop = Number(args.stop_cm);
+        if (!Number.isFinite(stop) || stop <= 0 || stop > 1e8) throw new Error("bad stop distance");
+        out.stop_cm = Math.round(stop);
+        const tol = args.tol_cm == null ? 300 : Number(args.tol_cm);
+        if (!Number.isFinite(tol) || tol < 50 || tol > 3000) throw new Error("bad stop tolerance");
+        out.tol_cm = Math.round(tol);
+        ["train_mass_kg", "loco_mass_kg"].forEach(function (k) {
+            if (args[k] == null) return;
+            const v = Number(args[k]);
+            if (!Number.isFinite(v) || v <= 0 || v > 1e8) throw new Error("bad " + k);
+            out[k] = Math.round(v);
+        });
+    }
+    return out;
+}
 
 function stripControls(value) {
     return String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
@@ -140,6 +183,10 @@ module.exports = function makeBridge(BRIDGE) {
             if (out.name === undefined && out.number === undefined) throw new Error("nothing to rename");
             return { cmd: "rename_frame", args: out };
         }
+        if (cmd === "autopilot") {
+            // XZX-36 cruise control / auto-stop (host only; RRWorld checks is_host and config.allow_autopilot).
+            return { cmd: "autopilot", args: autopilotArgs(args, hexId) };
+        }
         if (cmd === "teleport") {
             const x = Number(args.x);
             const y = Number(args.y);
@@ -155,7 +202,7 @@ module.exports = function makeBridge(BRIDGE) {
             const id = nextId();
             const ts = Math.floor(Date.now() / 1000);
             const line = JSON.stringify({ v: 1, id: id, ts: ts, cmd: built.cmd, args: built.args });
-            if (Buffer.byteLength(line) > 4096) throw new Error("line too long");
+            if (Buffer.byteLength(line) > LINE_MAX) throw new Error("line too long");
             fs.appendFileSync(path.join(BRIDGE, "inbox.jsonl"), line + "\n");
             return { id: id, ts: ts, cmd: built.cmd, line: line };
         });

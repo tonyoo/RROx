@@ -1,0 +1,539 @@
+-- XZX-36: cruise control and auto-stop at a route destination, for ONE locomotive at a time (host only).
+--
+-- Cost: nothing at all while no autopilot is engaged (main.lua only calls tick() while active()). While engaged,
+-- tick() runs every config.autopilot_tick_ms (200 ms) on the game thread and touches only the one loco it holds
+-- (IsValid on the cached reference, about 8 property reads, at most two setter calls). No FindAllOf after engage.
+--
+-- Controls: the same host-side setters engine_control uses (commands.lua CONTROL_METHODS): regulator
+-- ControlsSetRegulatorValue / SetRegulatorValue, brake ControlsSetBrakeValue / SetBrakeValue, tried in that order
+-- with a readback, and the one that sticks is kept for the session. The reverser is NEVER written: cruise runs in
+-- the direction the reverser is already set to, and moving the reverser counts as a manual override.
+--
+-- Manual override: the regulator, brake and reverser are read every tick and compared with what the autopilot last
+-- wrote (the readback right after its own write). A difference of more than autopilot_override_eps means a player
+-- moved a lever, and the autopilot lets go at once without touching anything ("manual override").
+--
+-- Units: speeds in m/s (VelocityMetersPerSecond), distances in game cm. The map converts to mph and feet.
+local FRAME_CLASSES = { "Framecar", "AFramecar" }
+local REG_METHODS = { "ControlsSetRegulatorValue", "SetRegulatorValue" }
+local BRAKE_METHODS = { "ControlsSetBrakeValue", "SetBrakeValue" }
+local G = 9.81
+
+return function(config, util, ipc, export)
+    local M = {}
+    local sess = nil       -- the engaged session
+    local last = nil       -- status of the last session after it ended (shown by the map)
+
+    local function cfg(name, default)
+        local v = config[name]
+        if v == nil then return default end
+        return v
+    end
+    local function clamp(v, lo, hi)
+        if v < lo then return lo end
+        if v > hi then return hi end
+        return v
+    end
+
+    -- ---- readback (same fields as commands.lua read_control) -----------------------------------------
+    local function read_reg(s)
+        if s.reg_part and util.alive(s.reg_part) then
+            local v = util.read_number(s.reg_part, "OpenPercentage")
+            if v ~= nil then return v end
+        end
+        return util.read_number(s.car, "ThrottleInput")
+    end
+    local function read_brake(s)
+        if s.brake_part and util.alive(s.brake_part) then
+            local v = util.read_number(s.brake_part, "BrakeValue")
+            if v ~= nil then return v end
+        end
+        return util.read_number(s.car, "BrakeInput")
+    end
+    local function read_rev(s)
+        if s.rev_part and util.alive(s.rev_part) then
+            local v = util.read_number(s.rev_part, "ForwardValue") or util.read_number(s.rev_part, "DirectionValue")
+            if v ~= nil then return v end
+        end
+        return util.read_number(s.car, "ReverserInput")
+    end
+
+    -- Calls the remembered setter, or tries the list in order until a readback matches (like do_engine).
+    -- Returns ok, readback. Never raises.
+    -- A method "sticks" when the readback moves to the value. A method that leaves the readback where it was
+    -- (ControlsSetRegulatorValue on some locos) is skipped, so a small step cannot be mistaken for success.
+    local function set_control(s, which, value)
+        local methods = which == "reg" and REG_METHODS or BRAKE_METHODS
+        local reader = which == "reg" and read_reg or read_brake
+        local key = which .. "_method"
+        local order = {}
+        if s[key] then order[1] = s[key] end
+        for _, m in ipairs(methods) do
+            if m ~= s[key] then order[#order + 1] = m end
+        end
+        local car = s.car
+        local before = reader(s)
+        local close = nil
+        for _, m in ipairs(order) do
+            local ok = pcall(function() car[m](car, value) end)
+            if ok then
+                local got = reader(s)
+                if got == nil then
+                    s[key] = m
+                    return true, value
+                end
+                local moved = before == nil or math.abs(value - before) < 0.005 or math.abs(got - before) > 0.0005
+                if math.abs(got - value) <= 0.05 then
+                    if moved then
+                        s[key] = m
+                        return true, got
+                    end
+                    close = got
+                end
+                before = got
+            end
+        end
+        -- nothing moved, but the lever already reads within 0.05 (a step finer than the game resolves)
+        if close ~= nil then return true, close end
+        return false, reader(s)
+    end
+
+    -- Pitch and roll in degrees from one rotation read (nil if unreadable).
+    local function tilt(car)
+        local ok, rot = pcall(function() return car:K2_GetActorRotation() end)
+        if not ok or rot == nil then return nil, nil end
+        local ok1, pitch = pcall(function() return rot.Pitch end)
+        local ok2, roll = pcall(function() return rot.Roll end)
+        return ok1 and tonumber(pitch) or nil, ok2 and tonumber(roll) or nil
+    end
+
+    -- ---- route polyline -------------------------------------------------------------------------------
+    -- pts: { {x, y, z}, ... } in cm. Returns { x = {}, y = {}, z = {}, cum = {}, n, total } or nil, why.
+    local function make_route(pts)
+        if type(pts) ~= "table" or #pts < 2 then return nil, "route needs at least 2 points" end
+        local r = { x = {}, y = {}, z = {}, cum = {}, n = 0, total = 0 }
+        for i = 1, #pts do
+            local p = pts[i]
+            local x = type(p) == "table" and tonumber(p[1]) or nil
+            local y = type(p) == "table" and tonumber(p[2]) or nil
+            if x == nil or y == nil then return nil, "bad route point " .. i end
+            local z = tonumber(p[3]) or (r.n > 0 and r.z[r.n] or 0)
+            if r.n == 0 or math.abs(x - r.x[r.n]) + math.abs(y - r.y[r.n]) > 1 then
+                r.n = r.n + 1
+                r.x[r.n], r.y[r.n], r.z[r.n] = x, y, z
+                r.cum[r.n] = r.n == 1 and 0 or (r.cum[r.n - 1] + math.sqrt((x - r.x[r.n - 1]) ^ 2 + (y - r.y[r.n - 1]) ^ 2))
+            end
+        end
+        if r.n < 2 then return nil, "route too short" end
+        r.total = r.cum[r.n]
+        return r
+    end
+
+    -- Closest point on segments [from, to] of the route to (x, y): along (cm from start), lateral (cm), segment.
+    local function project(r, x, y, from, to)
+        local best_d, best_along, best_seg = nil, nil, nil
+        for i = math.max(1, from), math.min(r.n - 1, to) do
+            local ax, ay = r.x[i], r.y[i]
+            local dx, dy = r.x[i + 1] - ax, r.y[i + 1] - ay
+            local L2 = dx * dx + dy * dy
+            local t = 0
+            if L2 > 0 then t = clamp(((x - ax) * dx + (y - ay) * dy) / L2, 0, 1) end
+            local px, py = ax + dx * t, ay + dy * t
+            local d = math.sqrt((x - px) ^ 2 + (y - py) ^ 2)
+            if best_d == nil or d < best_d then
+                best_d, best_seg = d, i
+                best_along = r.cum[i] + math.sqrt(L2) * t
+            end
+        end
+        return best_along, best_d, best_seg
+    end
+
+    -- Elevation at a distance along the route (linear between points).
+    local function z_at(r, along, seg_hint)
+        local i = clamp(seg_hint or 1, 1, r.n - 1)
+        while i < r.n - 1 and r.cum[i + 1] < along do i = i + 1 end
+        while i > 1 and r.cum[i] > along do i = i - 1 end
+        local L = r.cum[i + 1] - r.cum[i]
+        local t = L > 0 and clamp((along - r.cum[i]) / L, 0, 1) or 0
+        return r.z[i] + (r.z[i + 1] - r.z[i]) * t
+    end
+
+    -- ---- status ---------------------------------------------------------------------------------------
+    local function round1(v) return v and math.floor(v * 10 + 0.5) / 10 or nil end
+    local function status_of(s)
+        return {
+            active = s.active, id = s.id, mode = s.mode, phase = s.phase, reason = s.reason or "",
+            target_ms = round1(s.target_ms), limit_ms = round1(s.v_target), speed_ms = round1(s.v), remaining_cm = s.remaining and math.floor(s.remaining + 0.5) or nil,
+            regulator = s.reg_w and math.floor(s.reg_w * 100 + 0.5) / 100 or nil,
+            brake = s.brake_w and math.floor(s.brake_w * 100 + 0.5) / 100 or nil,
+            decel = s.decel and math.floor(s.decel * 1000 + 0.5) / 1000 or nil,
+            since = s.since, ended = s.ended,
+        }
+    end
+    function M.status()
+        if sess then return status_of(sess) end
+        if last then return last end
+        return { active = false }
+    end
+    -- omap for world.json
+    function M.status_omap()
+        local st = M.status()
+        local kv = {}
+        local keys = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
+            "regulator", "brake", "decel", "since", "ended" }
+        for _, k in ipairs(keys) do
+            if st[k] ~= nil then kv[#kv + 1] = { k, st[k] } end
+        end
+        if st.active == nil then kv[#kv + 1] = { "active", false } end
+        return util.omap(kv)
+    end
+
+    function M.active() return sess ~= nil end
+
+    -- action: "none" (manual override / loco gone: touch nothing), "coast" (regulator 0),
+    -- "safe" (regulator 0 + autopilot_safe_brake), "arrived" (regulator 0 + full brake)
+    local function stop(reason, action, phase, ok)
+        local s = sess
+        if not s then return end
+        sess = nil
+        local wrote = ""
+        if action ~= "none" and util.alive(s.car) then
+            local okr, r = set_control(s, "reg", 0)
+            wrote = " regulator " .. (okr and string.format("%.2f", r) or "not set")
+            s.reg_w = okr and r or s.reg_w
+            local b = nil
+            if action == "safe" then b = cfg("autopilot_safe_brake", 0.8) end
+            if action == "arrived" then b = 1 end
+            if b then
+                local okb, bv = set_control(s, "brake", b)
+                wrote = wrote .. ", brake " .. (okb and string.format("%.2f", bv) or "not set")
+                s.brake_w = okb and bv or s.brake_w
+            end
+        end
+        s.active = false
+        s.phase = phase or "disengaged"
+        s.reason = reason
+        s.ended = os.time()
+        last = status_of(s)
+        local msg = string.format("%s %s (%s)%s", s.mode, s.phase, reason, wrote)
+        util.log("autopilot: " .. msg .. " loco " .. tostring(s.id))
+        pcall(ipc.ack, export.boot_id(), 0, "autopilot", ok ~= false, msg .. " loco " .. tostring(s.id))
+    end
+
+    -- ---- engage / disengage (from the autopilot command, host checked by commands.run) ----------------
+    local function find_car(id)
+        local want = tostring(id or ""):upper()
+        if want == "" then return nil end
+        local list = util.find_first(FRAME_CLASSES)
+        for i = 1, #list do
+            local hid = util.id_of(list[i])
+            if hid and hid:upper() == want then return list[i] end
+        end
+        return nil
+    end
+
+    function M.command(args)
+        if cfg("allow_autopilot", true) ~= true then return false, "autopilot is turned off (allow_autopilot)" end
+        local action = tostring(args.action or "engage")
+        if action == "disengage" then
+            if not sess then return true, "autopilot was not engaged" end
+            if args.id and tostring(args.id):upper() ~= tostring(sess.id):upper() then
+                return false, "autopilot is engaged on another loco (" .. tostring(sess.id) .. ")"
+            end
+            stop("disengaged from the map", "coast", "disengaged", true)
+            return true, "disengaged, regulator closed"
+        end
+        if action ~= "engage" then return false, "bad action" end
+        local mode = tostring(args.mode or "cruise")
+        if mode ~= "cruise" and mode ~= "auto_stop" then return false, "bad mode" end
+        local target = tonumber(args.target_ms)
+        local vmax = cfg("autopilot_max_ms", 20)
+        if not target or target < 0.5 or target > vmax then
+            return false, string.format("target speed must be 0.5..%g m/s", vmax)
+        end
+        local car = find_car(args.id)
+        if not car then return false, "loco not found" end
+        if not util.read_bool(car, "bIsLoco") then return false, "not a locomotive" end
+        local loco_max = util.read_number(car, "maxspeedms")
+        if loco_max and loco_max > 1 and target > loco_max then target = loco_max end
+        local s = {
+            car = car, id = util.id_of(car), mode = mode, target_ms = target, active = true, phase = "accelerating",
+            reg_part = util.child(car, "MyRegulator"), brake_part = util.child(car, "MyBrake"),
+            rev_part = util.child(car, "MyReverser"), since = os.time(), slip_t = 0, recover = false, reg_cap = 1,
+            stuck_t = 0, off_n = 0, away_n = 0, seg = 1,
+        }
+        s.reg_w = read_reg(s)
+        s.brake_w = read_brake(s)
+        s.rev0 = read_rev(s)
+        if s.reg_w == nil then return false, "regulator not readable on this loco" end
+        if s.brake_w == nil then return false, "brake not readable on this loco" end
+        if s.rev0 == nil or math.abs(s.rev0) < cfg("autopilot_min_reverser", 0.1) then
+            return false, "put the reverser in gear (the direction to drive) first; the autopilot never moves it"
+        end
+        s.reg_cmd, s.brake_cmd = s.reg_w, s.brake_w
+        s.pitch0, s.roll0 = tilt(car)
+        if mode == "auto_stop" then
+            local r, why = make_route(args.points)
+            if not r then return false, why end
+            local x, y = util.actor_pos(car)
+            if x == nil then return false, "loco position not readable" end
+            local along, lat, seg = project(r, x, y, 1, r.n - 1)
+            if lat > cfg("autopilot_off_route_cm", 1500) then
+                return false, string.format("the loco is %.0f m from the route; trace the route again", lat / 100)
+            end
+            r.stop_at = clamp(tonumber(args.stop_cm) or r.total, 0, r.total)
+            s.route, s.seg, s.along = r, seg, along
+            s.tol = clamp(tonumber(args.tol_cm) or cfg("autopilot_stop_tolerance_cm", 300), 50, 3000)
+            s.remaining = r.stop_at - along
+            s.best_remaining = s.remaining
+            if s.remaining <= s.tol then return false, "already at the destination" end
+            -- conservative braking estimate (m/s^2): the configured value, less when the loco is small for the train
+            local decel = cfg("autopilot_decel_ms2", 0.15)
+            local lm, tm = tonumber(args.loco_mass_kg), tonumber(args.train_mass_kg)
+            if lm and tm and tm > 0 and lm > 0 then decel = decel * clamp(3 * lm / tm, 0.2, 1) end
+            s.decel = decel
+            s.decel_max = decel
+        end
+        if sess then stop("replaced by a new autopilot on " .. tostring(s.id), "coast", "disengaged", true) end
+        sess = s
+        s.v = math.abs(util.read_number(car, "VelocityMetersPerSecond") or 0)
+        local msg = string.format("%s engaged: target %.1f m/s, regulator %.2f, brake %.2f, reverser %.2f", mode, target,
+            s.reg_w, s.brake_w, s.rev0)
+        if s.route then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
+        util.log("autopilot: " .. msg .. " loco " .. tostring(s.id))
+        return true, msg
+    end
+
+    -- ---- control loop ---------------------------------------------------------------------------------
+    local function speed_target(s)
+        if s.mode ~= "auto_stop" then return s.target_ms end
+        local rem_m = (s.remaining - s.tol * 0.5) / 100
+        local creep = cfg("autopilot_creep_ms", 0.9)
+        -- downhill over the braking stretch makes braking weaker: a_eff = decel - g * sin(down grade)
+        local a = s.decel
+        if s.grade_down and s.grade_down > 0 then a = a - G * s.grade_down end
+        a = math.max(a, cfg("autopilot_min_decel_ms2", 0.03))
+        s.a_eff = a
+        local allow = math.sqrt(math.max(0, 2 * a * math.max(0, rem_m)) + creep * creep)
+        return math.min(s.target_ms, allow)
+    end
+
+    local function step(dt)
+        local s = sess
+        if not util.alive(s.car) then stop("loco no longer exists", "none", "disengaged", false); return end
+        local v_raw = util.read_number(s.car, "VelocityMetersPerSecond")
+        local reg, brake, rev = read_reg(s), read_brake(s), read_rev(s)
+        local v = math.abs(v_raw or 0)
+        local v_prev = s.v or v
+        s.v = v
+        s.acc_last = dt > 0 and (v - v_prev) / dt or 0
+
+        -- manual override: a lever is not where the autopilot left it
+        local eps = cfg("autopilot_override_eps", 0.06)
+        if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop("manual override (regulator)", "none", "disengaged"); return end
+        if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop("manual override (brake)", "none", "disengaged"); return end
+        if rev and s.rev0 and math.abs(rev - s.rev0) > 0.1 then stop("manual override (reverser)", "none", "disengaged"); return end
+
+        -- derailed: a car on the rails is never tilted this far (the steepest grades are a few degrees)
+        -- (measured against the attitude at engage, so a model with an odd root rotation cannot trip it)
+        local pitch, roll = tilt(s.car)
+        local max_tilt = cfg("autopilot_derail_tilt_deg", 20)
+        local function off(a, a0)
+            if a == nil or a0 == nil then return 0 end
+            local d = (a - a0) % 360
+            if d > 180 then d = 360 - d end
+            return d
+        end
+        if off(roll, s.roll0) > max_tilt or off(pitch, s.pitch0) > max_tilt then
+            stop(string.format("derailed? the loco is tilted (pitch %.0f, roll %.0f degrees)", pitch or 0, roll or 0), "safe", "disengaged", false)
+            return
+        end
+
+        -- route progress (auto-stop)
+        if s.route then
+            local x, y = util.actor_pos(s.car)
+            if x == nil then stop("loco position not readable", "safe", "disengaged", false); return end
+            local r = s.route
+            local along, lat, seg = project(r, x, y, s.seg - 3, s.seg + 40)
+            if along == nil then stop("lost the route", "safe", "disengaged", false); return end
+            if lat > cfg("autopilot_off_route_cm", 1500) then
+                s.off_n = s.off_n + 1
+                if s.off_n >= 5 then stop(string.format("off the route (%.0f m away)", lat / 100), "safe", "disengaged", false); return end
+            else
+                s.off_n = 0
+                s.seg, s.along = seg, along
+            end
+            s.remaining = r.stop_at - s.along
+            if s.remaining < s.best_remaining then s.best_remaining = s.remaining end
+            if s.remaining > s.best_remaining + cfg("autopilot_away_cm", 1000) then
+                stop("moving away from the destination (check the reverser and the route direction)", "safe", "disengaged", false)
+                return
+            end
+            -- down grade over the next ~300 m (or to the stop): positive = downhill, as a fraction
+            local ahead = math.min(r.stop_at, s.along + 30000)
+            local run = ahead - s.along
+            s.grade_down = run > 500 and math.max(0, (z_at(r, s.along, s.seg) - z_at(r, ahead, s.seg)) / run) or 0
+            -- stopping: from the point where the stop distance (brake build-up lead + braking at the planned rate)
+            -- reaches the mark, brake in closed loop on the deceleration still needed to stop at the mark
+            local a_full = math.max(cfg("autopilot_min_decel_ms2", 0.03), s.decel / 0.7)
+            local need = (v * cfg("autopilot_brake_lead_s", 2) + v * v / (2 * a_full)) * 100
+            if not s.stopping and s.remaining <= math.max(s.tol * 0.3, math.min(need, 10000)) then
+                s.stopping = true
+            end
+            if s.stopping then
+                s.phase = "braking"
+                if s.reg_w and s.reg_w > 0.005 then
+                    local ok, got = set_control(s, "reg", 0)
+                    if not ok then stop("regulator setter did not stick", "safe", "disengaged", false); return end
+                    s.reg_w = got
+                end
+                s.reg_cmd = 0
+                local rem_m = s.remaining / 100
+                local want
+                if s.remaining <= s.tol * 0.3 then
+                    want = 1
+                else
+                    local a_req = v * v / (2 * rem_m) + G * (s.grade_down or 0)
+                    want = clamp(a_req / a_full * 1.1, 0, 1)
+                end
+                -- slowed down too early (braking was stronger than planned): back to creeping toward the mark
+                if v < cfg("autopilot_creep_ms", 0.9) * 0.7 and s.remaining > s.tol and want < 0.3 then
+                    s.stopping = false
+                    s.stop_n = (s.stop_n or 0) + 1
+                    return
+                end
+                local b = s.brake_cmd or 0
+                if want > b then b = math.min(want, b + 0.6 * dt) else b = math.max(want, b - 0.3 * dt) end
+                if v < cfg("autopilot_stopped_ms", 0.15) then b = 1 end
+                -- learn the brake from the stop as well (what full brake does on the level, planned at 70%)
+                if (s.brake_cmd or 0) >= 0.3 and v > 0.5 and dt > 0 then
+                    local d = (-s.acc_last + G * (s.grade_down or 0)) / s.brake_cmd
+                    if d > 0 then
+                        s.decel = clamp(0.9 * s.decel + 0.1 * d * 0.7, cfg("autopilot_min_decel_ms2", 0.03), s.decel_max)
+                    end
+                end
+                if math.abs(b - (s.brake_w or 0)) >= 0.01 then
+                    local ok, got = set_control(s, "brake", b)
+                    if not ok then stop("brake setter did not stick", "safe", "disengaged", false); return end
+                    s.brake_w = got
+                end
+                s.brake_cmd = b
+                if v < cfg("autopilot_stopped_ms", 0.15) then
+                    local over = -s.remaining
+                    if -over > s.tol and (s.retries or 0) < 3 then
+                        -- stopped short of the zone: let the brake off and creep up again
+                        s.retries = (s.retries or 0) + 1
+                        s.stopping = false
+                        util.log(string.format("autopilot: stopped %.1f m short, creeping on (try %d)", -over / 100, s.retries))
+                        return
+                    end
+                    local why = "at the destination"
+                    if over > s.tol then why = string.format("stopped %.0f m past the destination", over / 100) end
+                    if -over > s.tol then why = string.format("stopped %.0f m short of the destination", -over / 100) end
+                    stop(why, "arrived", "arrived", true)
+                end
+                return
+            end
+        end
+
+        local target = speed_target(s)
+        s.v_target = target
+        local err = target - v
+        local band = cfg("autopilot_band_ms", 0.25)
+        local reg_cmd, brake_cmd = s.reg_cmd or 0, s.brake_cmd or 0
+
+        -- learn the real braking (only ever lowers the estimate below the configured one, or recovers up to it)
+        if s.route and brake_cmd >= 0.5 and reg_cmd <= 0.01 and v > 0.5 and dt > 0 then
+            -- what full brake would do on the level, from what this much brake did; plan with 70% of it
+            local d = ((v_prev - v) / dt + G * (s.grade_down or 0)) / brake_cmd
+            if d > 0 then
+                s.decel = clamp(0.85 * s.decel + 0.15 * d * 0.7, cfg("autopilot_min_decel_ms2", 0.03), s.decel_max)
+            end
+        end
+
+        -- smoothed acceleration (m/s^2), the damping term
+        local acc = dt > 0 and (v - v_prev) / dt or 0
+        s.acc = s.acc and (0.6 * s.acc + 0.4 * acc) or acc
+
+        local slip = util.read_bool_opt(s.car, "bWheelSlip") == true
+        if slip then
+            -- trim the regulator straight away, then come back gently after the slip clears
+            reg_cmd = math.max(0, reg_cmd * cfg("autopilot_slip_cut", 0.6))
+            s.reg_cap = math.max(0.05, reg_cmd)
+            s.slip_t = cfg("autopilot_slip_hold_s", 1.5)
+            s.phase = "slip"
+        elseif brake_cmd > 0.005 then
+            -- brake mode: graduated brake, more when too fast or speeding up, less when too slow or slowing down
+            local rate = -0.1 * err + 0.3 * s.acc
+            local rel = cfg("autopilot_brake_release_per_s", 0.5)
+            if v > 0.5 then rel = math.min(rel, 0.25) end
+            local up = cfg("autopilot_brake_up_per_s", 0.15) * clamp(-err, 0.5, 3)
+            brake_cmd = clamp(brake_cmd + clamp(rate, -rel, up) * dt, 0, cfg("autopilot_max_brake", 1))
+            if err > band and v < 0.5 then brake_cmd = math.max(0, brake_cmd - rel * dt) end
+            s.phase = brake_cmd > 0.005 and "braking" or "accelerating"
+        else
+            if s.slip_t > 0 then s.slip_t = s.slip_t - dt end
+            local up = cfg("autopilot_reg_up_per_s", 0.12)
+            if s.reg_cap < 1 then
+                if s.slip_t <= 0 then s.reg_cap = math.min(1, s.reg_cap + cfg("autopilot_slip_recover_per_s", 0.03) * dt) end
+                up = math.min(up, 0.04)
+            end
+            if err > band then
+                reg_cmd = math.min(s.reg_cap, reg_cmd + up * dt * clamp(err / 1.5, 0.3, 1))
+                s.phase = s.slip_t > 0 and "slip" or "accelerating"
+            elseif err < -band then
+                local over = -err
+                if reg_cmd > 0.005 then
+                    reg_cmd = math.max(0, reg_cmd - cfg("autopilot_reg_down_per_s", 0.35) * dt * clamp(over, 0.3, 1.5))
+                elseif over > band * 1.6 or (s.acc > 0.02 and over > band) then
+                    -- regulator shut and still too fast (downhill, or the stopping curve): start braking
+                    brake_cmd = cfg("autopilot_brake_up_per_s", 0.15) * clamp(over, 0.5, 3) * dt
+                end
+                s.phase = brake_cmd > 0.005 and "braking" or "cruising"
+            else
+                -- in the band: slow trim with damping
+                reg_cmd = clamp(reg_cmd + (0.03 * err - 0.05 * s.acc) * dt, 0, s.reg_cap)
+                s.phase = "cruising"
+            end
+        end
+        if brake_cmd > 0.005 and reg_cmd > 0.005 then reg_cmd = 0 end
+
+        -- stuck: wide open and not moving for autopilot_stuck_s
+        if reg_cmd >= 0.9 and v < 0.1 then s.stuck_t = s.stuck_t + dt else s.stuck_t = 0 end
+        if s.stuck_t >= cfg("autopilot_stuck_s", 20) then stop("not moving with the regulator open", "safe", "disengaged", false); return end
+
+        s.reg_cmd, s.brake_cmd = reg_cmd, brake_cmd
+        if math.abs(reg_cmd - (s.reg_w or 0)) >= 0.01 or (reg_cmd == 0 and (s.reg_w or 0) > 0.005) then
+            local ok, got = set_control(s, "reg", reg_cmd)
+            if not ok then stop("regulator setter did not stick", "safe", "disengaged", false); return end
+            s.reg_w = got
+        end
+        if math.abs(brake_cmd - (s.brake_w or 0)) >= 0.01 or (brake_cmd == 0 and (s.brake_w or 0) > 0.005) then
+            local ok, got = set_control(s, "brake", brake_cmd)
+            if not ok then stop("brake setter did not stick", "safe", "disengaged", false); return end
+            s.brake_w = got
+        end
+    end
+
+    -- dt in seconds since the last tick. Returns true when the session ended this tick (export right away).
+    function M.tick(dt)
+        if not sess then return false end
+        dt = tonumber(dt) or (cfg("autopilot_tick_ms", 200) / 1000)
+        if dt <= 0 or dt > 2 then dt = cfg("autopilot_tick_ms", 200) / 1000 end
+        local ok, err = pcall(step, dt)
+        if not ok then
+            stop("autopilot error: " .. tostring(err), "safe", "disengaged", false)
+        end
+        return sess == nil
+    end
+
+    -- A new world: drop everything without touching the (gone) loco.
+    function M.reset(reason)
+        if sess then stop(reason or "world changed", "none", "disengaged", false) end
+    end
+
+    -- for tests
+    M._route = make_route
+    M._project = project
+    return M
+end

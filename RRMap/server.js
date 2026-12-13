@@ -181,13 +181,14 @@ function sendJson(res, code, obj) {
     send(res, code, JSON.stringify(obj));
 }
 
-function readBody(req) {
+function readBody(req, limit) {
+    limit = limit || 8192;
     return new Promise(function (resolve, reject) {
         const chunks = [];
         let size = 0;
         req.on("data", function (chunk) {
             size += chunk.length;
-            if (size > 8192) {
+            if (size > limit) {
                 reject(new Error("body too large"));
                 req.destroy();
                 return;
@@ -494,7 +495,7 @@ const server = http.createServer(async function (req, res) {
         }
         if (req.method === "POST" && url.pathname === "/api/command") {
             checkWrite(req, auth);
-            const text = await readBody(req);
+            const text = await readBody(req, 20480);   // XZX-36: auto-stop carries its route
             let body;
             try { body = JSON.parse(text || "{}"); } catch (e) { throw new Error("bad json"); }
             const built = buildCommand(body);

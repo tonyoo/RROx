@@ -2272,6 +2272,7 @@
         addRow(panelBody, "Number", item.number);
         addRow(panelBody, "Type", item.type || item.class);
         addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
+        if (autopilotUI) autopilotUI.addEnginePanel(panelBody, item);   // XZX-36 cruise control
         if (item.boiler) {
             addRow(panelBody, "Boiler", item.boiler.pressure == null ? null : Number(item.boiler.pressure).toFixed(1));
         }
@@ -4231,6 +4232,12 @@
         world: shownWorld, frameById: frameById, labelOf: labelOf, freightLabel: freightLabel,
         storageCargo: storageCargo, frameTitle: frameTitle, flyTo: flyTo
     };
+    // ---- XZX-36: cruise control / auto-stop (status from the live world.autopilot block)
+    var autopilotUI = window.RailAutopilotUI ? window.RailAutopilotUI.create({
+        getWorld: function () { return world; }, frameById: frameById, consistOf: consistOf,
+        sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint
+    }) : null;
+    P.autopilot = autopilotUI;
     // ---- XZX-35: route panel (public/route.js + public/route-ui.js) -------------------------------------
     // Switch-path lining and the path grade profile. The UI draws through worldToScreen (so it follows the
     // XZX-33 turn) and lines switches with the same sendCommand("switch", { id, state }) the switch panel uses.
@@ -4240,6 +4247,8 @@
         frameById: frameById, frameTitle: frameTitle, consistOf: consistOf, summarizeTraction: summarizeTraction,
         hitAt: hitAt, hitLabel: hitLabel, canCommand: canCommand, features: features, sendCommand: sendCommand,
         setHint: setHint, redraw: function () { dirty = true; draw(); },
+        routeExtras: autopilotUI ? autopilotUI.routeExtras : null,
+        onRouteClear: autopilotUI ? autopilotUI.onRouteClear : null,
         centerOn: function (x, y) { if (follow) setFollow(null); view.cx = x; view.cy = y; dirty = true; draw(); }
     }) : null;
     P.route = routeUI;

@@ -14,7 +14,7 @@ local BLOCKED = {
     cheat_xp = true,
 }
 
-return function(config, util, ipc, export)
+return function(config, util, ipc, export, autopilot)
     local function game_mode()
         for _, cls in ipairs(GM_CLASSES) do
             local list = util.find_all(cls)
@@ -946,6 +946,11 @@ return function(config, util, ipc, export)
         if cmd == "set_car_brake" then return do_car_brake(args) end
         if cmd == "rescue_car" then return do_rescue(args, gm, id) end
         if cmd == "uncouple_car" then return do_uncouple(args) end
+        -- XZX-36: cruise control / auto-stop (host only, like engine_control)
+        if cmd == "autopilot" then
+            if not autopilot then return false, "autopilot not loaded" end
+            return autopilot.command(args)
+        end
         return false, "unknown command"
     end
 

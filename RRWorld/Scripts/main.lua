@@ -57,7 +57,10 @@ local ok_boot, boot_err = pcall(function()
     util.set_log(log)
     local ipc = load_sibling("ipc")(config, util)
     local export = load_sibling("export")(config, util, ipc)
-    local commands = load_sibling("commands")(config, util, ipc, export)
+    -- XZX-36: cruise control / auto-stop. Costs nothing until a loco is engaged.
+    local autopilot = load_sibling("autopilot")(config, util, ipc, export)
+    if export.set_autopilot then export.set_autopilot(autopilot) end
+    local commands = load_sibling("commands")(config, util, ipc, export, autopilot)
 
     log("bridge dir " .. config.bridge_dir)
     log("commands enabled: " .. tostring(commands.enabled))
@@ -75,6 +78,9 @@ local ok_boot, boot_err = pcall(function()
     local rearms = 0
     local loop_handle = nil
     local loop_kind = "none"
+    local ap_every = math.max(1, math.floor(math.max(100, config.autopilot_tick_ms or 200) / poll_ms + 0.5))
+    local ap_last = nil
+    local ap_count = 0
 
     local function game_tick()
         last_tick = os.time()
@@ -84,6 +90,26 @@ local ok_boot, boot_err = pcall(function()
             ran = commands.poll()
         end)
         if not ok_cmd then log("command error: " .. tostring(err_cmd)) end
+        -- XZX-36: autopilot step every autopilot_tick_ms, only while a loco is engaged
+        -- (pulses are counted; os.clock only refines dt, clamped, in case a hitch delayed the pulses)
+        if autopilot.active() then
+            ap_count = ap_count + 1
+            local now_c = os.clock()
+            if not ap_last then ap_last = now_c end
+            if ap_count >= ap_every then
+                local nominal = ap_count * poll_ms / 1000
+                local dt = now_c - ap_last
+                if dt < nominal * 0.5 or dt > 1 then dt = math.min(1, math.max(nominal * 0.5, dt)) end
+                ap_count = 0
+                ap_last = now_c
+                local ok_ap, ended = pcall(autopilot.tick, dt)
+                if not ok_ap then log("autopilot error: " .. tostring(ended)) end
+                if ok_ap and ended then ran = true end
+            end
+        else
+            ap_last = nil
+            ap_count = 0
+        end
         until_export = until_export - 1
         if ran or until_export <= 0 then
             until_export = export_every
@@ -194,6 +220,7 @@ local ok_boot, boot_err = pcall(function()
     local ok_hook, err_hook = pcall(function()
         RegisterLoadMapPostHook(function()
             export.on_load_map()
+            pcall(autopilot.reset, "world loaded")
             -- A load is a natural hitch: start the stall clock fresh, then check.
             last_tick = os.time()
             local ok, err = pcall(check_stall, "load-map")

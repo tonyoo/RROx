@@ -22,6 +22,11 @@ def lua_lit(v):
     if isinstance(v, bool): return "true" if v else "false"
     if isinstance(v, str): return '"%s"' % v
     return repr(v)
+import re
+# XZX-36 added world.autopilot and features.autopilot; strip them so the XZX-32 comparison still holds.
+def norm(s):
+    s = re.sub(r',"autopilot":\{[^{}]*\}', '', s)
+    return re.sub(r',"autopilot":(true|false)', '', s)
 def get(r, k): return r[k]
 def avg(xs): return sum(xs) / len(xs)
 
@@ -31,8 +36,8 @@ for label, sc in (("12 cars", {"cars": 10}), ("73 cars (64+ train)", {"cars": 70
     Ln, rn = world(NEW + "/", sc)
     N = 24
     ro.run(1, N); rn.run(1, N)
-    same = all(ro.frames[t] == rn.frames[t] for t in range(1, N + 1))
-    bad = [t for t in range(1, N + 1) if ro.frames[t] != rn.frames[t]]
+    same = all(norm(ro.frames[t]) == norm(rn.frames[t]) for t in range(1, N + 1))
+    bad = [t for t in range(1, N + 1) if norm(ro.frames[t]) != norm(rn.frames[t])]
     check("world.json identical old vs new, %s, %d exports" % (label, N), same, "" if same else "first diff tick %s" % bad[:3])
     # tracks file: first write and last write
     wo, wn = ro.mock.wrote["world_tracks.json"], rn.mock.wrote["world_tracks.json"]
