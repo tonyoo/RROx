@@ -1592,10 +1592,10 @@
         else if (hit.kind === "engine") openEngine(hit.item);
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
-        // XZX-39: clicking a train that has a route focuses that route (only on a user pick, not on refresh)
-        if ((hit.kind === "engine" || hit.kind === "car") && routeUI && routeUI.focusTrain) routeUI.focusTrain(hit.item.id);
         else if (hit.kind === "facility") openFacility(hit.item);
         else openPlayer(hit.item);
+        // XZX-39: clicking a train that has a route focuses that route (only on a user pick, not on refresh)
+        if ((hit.kind === "engine" || hit.kind === "car") && routeUI && routeUI.focusTrain) routeUI.focusTrain(hit.item.id);
     }
 
     function openPlayer(item) {

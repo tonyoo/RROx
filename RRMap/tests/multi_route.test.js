@@ -451,3 +451,28 @@ test("bridge: disengage all / id 'all' / by id", () => {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+
+test("XZX-43: map.js openHit keeps the else-if chain, so each hit kind opens its own panel", () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "public", "map.js"), "utf8");
+    const m = src.match(/function openHit\(hit\) \{[\s\S]*?\n    \}/);
+    assert.ok(m, "openHit found in map.js");
+    const names = ["openSwitch", "openEngine", "openCar", "openIndustry", "openFacility", "openPlayer"];
+    const run = (kind, id, routeUI) => {
+        const calls = [];
+        const stubs = names.map((n) => () => calls.push(n));
+        const openHit = new Function(...names, "routeUI", m[0] + "\nreturn openHit;")(...stubs, routeUI);
+        openHit({ kind, item: { id } });
+        return calls;
+    };
+    const focus = [];
+    const routeUI = { focusTrain(id) { focus.push(id); return true; } };
+    assert.deepStrictEqual(run("switch", "S1", routeUI), ["openSwitch"]);
+    assert.deepStrictEqual(run("industry", "I1", routeUI), ["openIndustry"]);
+    assert.deepStrictEqual(run("facility", "F1", routeUI), ["openFacility"]);
+    assert.deepStrictEqual(run("engine", "L1", routeUI), ["openEngine"]);
+    assert.deepStrictEqual(run("car", "C1", routeUI), ["openCar"]);
+    assert.deepStrictEqual(run("player", "P1", routeUI), ["openPlayer"]);
+    assert.deepStrictEqual(focus, ["L1", "C1"], "only engines/cars focus their route");
+    assert.deepStrictEqual(run("switch", "S1", null), ["openSwitch"], "works before routeUI exists");
+});
