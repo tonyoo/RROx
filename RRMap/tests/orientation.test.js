@@ -4,7 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 const mapPath = process.argv[2] || path.join(__dirname, "..", "public", "map.js");
-const src = fs.readFileSync(mapPath, "utf8");
+const src = fs.readFileSync(mapPath, "utf8").replace(/\r\n/g, "\n");   // same result with CRLF line endings
 const P = require(path.join(path.dirname(mapPath), "projection.js"));
 
 const a = src.indexOf("    var MAP_TURN_180 = true;");
@@ -95,7 +95,7 @@ ok("background drawn as before when corners are in order", draws.length === 1 &&
 
 // switch compass: N stays at the top of the screen, so a switch facing game -Y reads N
 const cm = src.slice(src.indexOf("    function switchCompass(geo) {"));
-const compass = new Function("MAP_TURN_180", cm.slice(0, cm.indexOf("\n    }\n") + 6) + "\nreturn switchCompass;")(true);
+const compass = new Function("MAP_TURN_180", cm.slice(0, cm.search(/\r?\n    \}\r?\n/) + 7) + "\nreturn switchCompass;")(true);
 ok("switch facing game -Y reads N (screen up)", /^N /.test(compass({ fx: 0, fy: -1 })), compass({ fx: 0, fy: -1 }));
 ok("switch facing game +X reads E (screen right)", /^E /.test(compass({ fx: 1, fy: 0 })), compass({ fx: 1, fy: 0 }));
 

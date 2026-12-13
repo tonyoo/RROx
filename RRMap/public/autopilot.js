@@ -170,7 +170,22 @@
         return { active: false, text: mode + " off" + reason, cls: /override|map/.test(ap.reason || "") ? "off" : "stopped", ago: ago };
     }
 
+    // XZX-36 fix: does the cleared route belong to the train the auto-stop is driving?
+    //   ap: world.autopilot        routeIds: the cleared route's train (route.trainId + its consist ids)
+    //   apIds: the auto-stop train (ap.id + ap.helpers ids + the lead's current consist ids)
+    // Same train when the two id sets share any frame. Without a route (or an empty one) the answer is no.
+    function up(id) { return id == null ? "" : String(id).toUpperCase(); }
+    function routeIsAutoStopTrain(ap, routeIds, apIds) {
+        if (!ap || !ap.active || ap.mode !== "auto_stop" || ap.id == null) return false;
+        var mine = {};
+        [ap.id].concat((ap.helpers || []).map(function (h) { return h && h.id; }), apIds || []).forEach(function (id) {
+            if (up(id)) mine[up(id)] = true;
+        });
+        return (routeIds || []).some(function (id) { return !!mine[up(id)]; });
+    }
+
     var api = {
+        routeIsAutoStopTrain: routeIsAutoStopTrain,
         MPH_PER_MS: MPH_PER_MS, MAX_POINTS: MAX_POINTS, SIMPLIFY_CM: SIMPLIFY_CM,
         msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,
         pickLoco: pickLoco, misalignedWarning: misalignedWarning, canControl: canControl,

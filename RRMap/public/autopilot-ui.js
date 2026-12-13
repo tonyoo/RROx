@@ -178,10 +178,24 @@
             box.appendChild(el("p", "route-note", "Top speed is the cruise target from the loco panel. Line the switches, set the reverser, then engage."));
         }
 
-        // Clearing the route while auto-stop drives offers to disengage it.
-        function onRouteClear() {
+        // Ids of the train a frame belongs to: the frame itself plus every car coupled to it.
+        function trainIds(id) {
+            var ids = [];
+            if (id == null || id === "") return ids;
+            ids.push(id);
+            var f = host.frameById ? host.frameById(id) : null;
+            var c = f && host.consistOf ? host.consistOf(f) : null;
+            ((c && c.cars) || []).forEach(function (car) { if (car && car.id != null) ids.push(car.id); });
+            return ids;
+        }
+
+        // Clearing the route while auto-stop drives offers to disengage it, but only when the cleared route is the
+        // auto-stop train's own route. Clearing (or replacing) another train's route leaves the auto-stop alone.
+        function onRouteClear(cleared) {
             var ap = status();
             if (!ap || !ap.active || ap.mode !== "auto_stop") return;
+            if (!cleared || cleared.trainId == null) return;
+            if (!A.routeIsAutoStopTrain(ap, trainIds(cleared.trainId), trainIds(ap.id))) return;
             if (!A.canControl(role) || !host.canCommand()) return;
             var ok = typeof window.confirm === "function" ? window.confirm("Auto-stop is driving to this route's destination. Disengage it too? (Cancel keeps it driving.)") : true;
             if (ok) disengage(ap.id);

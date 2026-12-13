@@ -251,15 +251,98 @@ test("route panel: auto-stop button sends the payload; misaligned switches disab
     assert.ok(all(bad, (n) => /2 switches lined against route \u2014 line switches first/.test(n.textContent)).length === 1);
 });
 
+// ---- XZX-36 fix: clearing a route only offers to disengage the auto-stop of the SAME train ----
+// Two trains: A = L1 + tender T1 + car A1 (auto-stop driving, lead L1), B = L2 + car B1.
+function twoTrains() {
+    const frames = [
+        { id: "L1", loco: true, coupled_rear: "T1" }, { id: "T1", is_tender: true, coupled_front: "L1", coupled_rear: "A1" },
+        { id: "A1", coupled_front: "T1" },
+        { id: "L2", loco: true, coupled_rear: "B1" }, { id: "B1", coupled_front: "L2" },
+    ];
+    const byId = {};
+    frames.forEach((f) => { byId[f.id] = f; });
+    const frameById = (id) => byId[id] || null;
+    const consistOf = (f) => {
+        const seen = { [f.id]: true }, cars = [f];
+        for (const key of ["coupled_front", "coupled_rear"]) {
+            let cur = f;
+            while (cur[key] && byId[cur[key]] && !seen[cur[key]]) { cur = byId[cur[key]]; seen[cur.id] = true; cars.push(cur); }
+        }
+        return { cars };
+    };
+    return { frames, frameById, consistOf };
+}
+async function loadUiTrains(me, ap) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "public", "autopilot-ui.js"), "utf8");
+    const sent = [], confirms = [];
+    const win = { RailAutopilot: AP, localStorage: { getItem: () => "20", setItem() {} },
+        confirm: (msg) => { confirms.push(msg); return true; } };
+    const doc = fakeDom();
+    const fetchStub = () => Promise.resolve({ ok: true, json: () => Promise.resolve(me) });
+    const fn = new Function("window", "document", "fetch", "setInterval", "localStorage", src);
+    fn(win, doc, fetchStub, () => 0, win.localStorage);
+    const t = twoTrains();
+    const world = { t: 100, host: true, features: { autopilot: true, engines: true }, frames: t.frames, autopilot: ap };
+    const ui = win.RailAutopilotUI.create({
+        getWorld: () => world, frameById: t.frameById, consistOf: t.consistOf, canCommand: () => true,
+        features: () => world.features, setHint() {},
+        sendCommand: (cmd, args) => { sent.push({ cmd, args }); return Promise.resolve({}); },
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    return { ui, sent, confirms, world };
+}
+const AP_A = { active: true, id: "L1", mode: "auto_stop", target_ms: 8.94, remaining_cm: 6000, phase: "cruising" };
+
+test("routeIsAutoStopTrain: same train by lead, helper or consist ids; another train never", () => {
+    assert.strictEqual(AP.routeIsAutoStopTrain(AP_A, ["L2", "B1"], ["L1", "T1", "A1"]), false);
+    assert.strictEqual(AP.routeIsAutoStopTrain(AP_A, ["A1", "T1", "l1"], []), true, "route traced from a car of train A");
+    assert.strictEqual(AP.routeIsAutoStopTrain(AP_A, ["L2"], []), false);
+    assert.strictEqual(AP.routeIsAutoStopTrain(Object.assign({}, AP_A, { helpers: [{ id: "H1", facing: -1 }] }), ["H1"], []), true, "route from a helper loco");
+    assert.strictEqual(AP.routeIsAutoStopTrain(Object.assign({}, AP_A, { mode: "cruise" }), ["L1"], []), false, "cruise is not a route auto-stop");
+    assert.strictEqual(AP.routeIsAutoStopTrain(Object.assign({}, AP_A, { active: false }), ["L1"], []), false);
+    assert.strictEqual(AP.routeIsAutoStopTrain(AP_A, [], []), false);
+});
+
+test("Train A running auto-stop: tracing / clearing / changing Train B's route never prompts or disengages A", async () => {
+    for (const me of [{ local: true }, { local: false, role: "full" }]) {
+        const { ui, sent, confirms } = await loadUiTrains(me, Object.assign({}, AP_A));
+        ui.onRouteClear({ trainId: "L2", flip: false });          // Clear route / Close / Route button on B's route
+        ui.onRouteClear({ trainId: "B1", flip: true });           // B's route traced from its car, flipped
+        ui.onRouteClear({});                                       // no route info: nothing to match
+        ui.onRouteClear(null);
+        assert.strictEqual(confirms.length, 0, "no disengage prompt for " + JSON.stringify(me));
+        assert.strictEqual(sent.length, 0, "no disengage command for " + JSON.stringify(me));
+    }
+});
+
+test("clearing Train A's own route while A runs auto-stop still offers to disengage A (only A)", async () => {
+    for (const from of ["L1", "A1", "T1"]) {   // traced from the lead, a car, or the tender of A
+        const { ui, sent, confirms } = await loadUiTrains({ local: true }, Object.assign({}, AP_A));
+        ui.onRouteClear({ trainId: from, flip: false });
+        assert.strictEqual(confirms.length, 1, "prompt for route from " + from);
+        assert.match(confirms[0], /Auto-stop is driving to this route's destination/);
+        assert.deepStrictEqual(sent.map((c) => [c.cmd, c.args]), [["autopilot", { action: "disengage", id: "L1" }]]);
+    }
+    // a helper loco of the auto-stop train counts as the same train
+    const { ui, sent } = await loadUiTrains({ local: true }, Object.assign({}, AP_A, { loco_count: 2, helpers: [{ id: "L2", facing: -1 }] }));
+    ui.onRouteClear({ trainId: "L2" });
+    assert.deepStrictEqual(sent.map((c) => c.args), [{ action: "disengage", id: "L1" }]);
+    // cruise on A is not tied to a route: clearing A's route does nothing
+    const c = await loadUiTrains({ local: true }, { active: true, id: "L1", mode: "cruise", phase: "cruising" });
+    c.ui.onRouteClear({ trainId: "L1" });
+    assert.strictEqual(c.confirms.length + c.sent.length, 0);
+});
+
 test("clearing the route while auto-stop drives offers a disengage", async () => {
     const { ui, sent, world } = await loadUi({ local: true });
     global.window = undefined;
     // autopilot-ui uses window.confirm: the fake window has none -> treated as yes
-    ui.onRouteClear({});
+    ui.onRouteClear({ trainId: "L1" });
     assert.deepStrictEqual(sent[sent.length - 1].args, { action: "disengage", id: "L1" });
     world.autopilot = { active: true, id: "L1", mode: "cruise", phase: "cruising" };
     const n = sent.length;
-    ui.onRouteClear({});
+    ui.onRouteClear({ trainId: "L1" });
     assert.strictEqual(sent.length, n, "cruise is left alone");
 });
 
