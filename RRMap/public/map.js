@@ -2273,6 +2273,7 @@
         addRow(panelBody, "Type", item.type || item.class);
         addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
         if (autopilotUI) autopilotUI.addEnginePanel(panelBody, item);   // XZX-36 cruise control
+        if (muUI) muUI.addEnginePanel(panelBody, item);                 // XZX-37 MU sync (2+ locos only)
         if (item.boiler) {
             addRow(panelBody, "Boiler", item.boiler.pressure == null ? null : Number(item.boiler.pressure).toFixed(1));
         }
@@ -4238,6 +4239,12 @@
         sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint
     }) : null;
     P.autopilot = autopilotUI;
+    // ---- XZX-37: MU sync box (public/mu.js + public/mu-ui.js), from the live world.mu block
+    var muUI = window.RailMUUI ? window.RailMUUI.create({
+        getWorld: function () { return world; }, frameById: frameById, frameTitle: frameTitle,
+        sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint
+    }) : null;
+    P.mu = muUI;
     // ---- XZX-35: route panel (public/route.js + public/route-ui.js) -------------------------------------
     // Switch-path lining and the path grade profile. The UI draws through worldToScreen (so it follows the
     // XZX-33 turn) and lines switches with the same sendCommand("switch", { id, state }) the switch panel uses.
@@ -4247,7 +4254,10 @@
         frameById: frameById, frameTitle: frameTitle, consistOf: consistOf, summarizeTraction: summarizeTraction,
         hitAt: hitAt, hitLabel: hitLabel, canCommand: canCommand, features: features, sendCommand: sendCommand,
         setHint: setHint, redraw: function () { dirty = true; draw(); },
-        routeExtras: autopilotUI ? autopilotUI.routeExtras : null,
+        routeExtras: function (panel, ctx) {
+            if (autopilotUI) autopilotUI.routeExtras(panel, ctx);
+            if (muUI) muUI.routeExtras(panel, ctx);
+        },
         onRouteClear: autopilotUI ? autopilotUI.onRouteClear : null,
         centerOn: function (x, y) { if (follow) setFollow(null); view.cx = x; view.cy = y; dirty = true; draw(); }
     }) : null;

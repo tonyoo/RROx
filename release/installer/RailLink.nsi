@@ -190,6 +190,7 @@ Section "RRWorld mod (game side)" SecMod
   File "${STAGE}\mod\RRWorld\Scripts\export.lua"
   File "${STAGE}\mod\RRWorld\Scripts\commands.lua"
   File "${STAGE}\mod\RRWorld\Scripts\autopilot.lua"
+  File "${STAGE}\mod\RRWorld\Scripts\mu.lua"
   ${If} ${FileExists} "$ModsDir\RRWorld\Scripts\config.lua"
     ; keep the user's settings; the new defaults go next to it for comparison
     DetailPrint "Keeping your existing RRWorld config.lua; the new default is config.lua.default"

@@ -350,6 +350,7 @@ return st.writes, st.reg, wj
 writes, reg, wj = res
 check("main.lua: the inbox command engages and the autopilot ticks (%d writes in 20 pulses, regulator %.3f)" % (writes, reg), 5 <= writes <= 11 and reg > 0, "")
 check("main.lua: world.json carries the active autopilot block", '"autopilot":{"active":true' in wj, wj[wj.find('"autopilot":{'):][:120])
+check("main.lua: mu.lua loaded and wired (world.json carries the XZX-37 mu block)", '"mu":{"allowed":true' in wj, wj[wj.find('"mu":{'):][:120])
 
 # ---------------------------------------------------------------- 10. end to end with the map's payload builder
 import subprocess, shutil, json as _json

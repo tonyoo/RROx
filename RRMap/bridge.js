@@ -187,6 +187,11 @@ module.exports = function makeBridge(BRIDGE) {
             // XZX-36 cruise control / auto-stop (host only; RRWorld checks is_host and config.allow_autopilot).
             return { cmd: "autopilot", args: autopilotArgs(args, hexId) };
         }
+        if (cmd === "mu_sync") {
+            // XZX-37 MU sync on / off for the multi-loco train of loco `id` (host only; RRWorld checks is_host).
+            if (typeof args.enabled !== "boolean") throw new Error("bad mu_sync enabled");
+            return { cmd: "mu_sync", args: { id: hexId(args.id), enabled: args.enabled } };
+        }
         if (cmd === "teleport") {
             const x = Number(args.x);
             const y = Number(args.y);

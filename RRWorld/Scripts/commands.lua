@@ -14,7 +14,7 @@ local BLOCKED = {
     cheat_xp = true,
 }
 
-return function(config, util, ipc, export, autopilot)
+return function(config, util, ipc, export, autopilot, mu)
     local function game_mode()
         for _, cls in ipairs(GM_CLASSES) do
             local list = util.find_all(cls)
@@ -940,12 +940,25 @@ return function(config, util, ipc, export, autopilot)
         if not is_host(gm) then return false, "not host" end
         if cmd == "save" then return do_save(gm, args) end
         if cmd == "switch" then return do_switch(args) end
-        if cmd == "engine_control" then return do_engine(args) end
+        if cmd == "engine_control" then
+            local ok, msg = do_engine(args)
+            -- XZX-37: the rest of an MU-synced train follows the regulator / brake / reverser right away
+            if ok and mu then
+                local ok_mu, note = pcall(mu.after_control, args.id, args.control, args.value)
+                if ok_mu and note and note ~= "" then msg = msg .. note end
+            end
+            return ok, msg
+        end
         if cmd == "teleport" then return do_teleport(args) end
         if cmd == "rename_frame" then return do_rename(args) end
         if cmd == "set_car_brake" then return do_car_brake(args) end
         if cmd == "rescue_car" then return do_rescue(args, gm, id) end
         if cmd == "uncouple_car" then return do_uncouple(args) end
+        -- XZX-37: MU sync on / off for one multi-loco train (host only)
+        if cmd == "mu_sync" then
+            if not mu then return false, "MU sync not loaded" end
+            return mu.command(args)
+        end
         -- XZX-36: cruise control / auto-stop (host only, like engine_control)
         if cmd == "autopilot" then
             if not autopilot then return false, "autopilot not loaded" end

@@ -148,7 +148,9 @@
     //   -> { active, text, cls } ; cls: "on" | "arrived" | "off" | "stopped"
     function statusFor(ap, id, nowSec) {
         if (!ap || (!ap.active && !ap.phase)) return { active: false, text: "Autopilot off", cls: "off" };
-        var mine = !id || !ap.id || String(ap.id).toUpperCase() === String(id).toUpperCase();
+        var want = id ? String(id).toUpperCase() : "";
+        var mine = !id || !ap.id || String(ap.id).toUpperCase() === want ||
+            (ap.helpers || []).some(function (h) { return h && String(h.id).toUpperCase() === want; });
         if (!mine) {
             if (ap.active) return { active: false, other: true, text: "Autopilot is driving another loco", cls: "off" };
             return { active: false, text: "Autopilot off", cls: "off" };
@@ -158,6 +160,7 @@
             var parts = [mode];
             if (ap.target_ms != null) parts.push(Math.round(msToMph(ap.target_ms)) + " mph");
             if (ap.mode === "auto_stop" && ap.remaining_cm != null) parts.push(fmtFeet(Math.max(0, ap.remaining_cm)) + " to go");
+            if (ap.loco_count > 1) parts.push(ap.loco_count + " locos");   // XZX-37: MU train driven as one
             parts.push(ap.phase || "");
             return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : "on" };
         }

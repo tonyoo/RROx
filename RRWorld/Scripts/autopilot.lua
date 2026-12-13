@@ -1,4 +1,8 @@
--- XZX-36: cruise control and auto-stop at a route destination, for ONE locomotive at a time (host only).
+-- XZX-36: cruise control and auto-stop at a route destination, for ONE train at a time (host only).
+-- XZX-37: a train with 2+ locos and MU sync on (mu.lua) is driven as one: at engage every helper's reverser is
+-- set to lead reverser x relative facing, and every tick the same regulator / brake goes to the lead AND every
+-- helper. Wheel slip on any loco trims the whole train; a lever moved on any loco is a manual override; a helper
+-- that uncouples (coupler graph from the last export) or disappears is dropped from the run.
 --
 -- Cost: nothing at all while no autopilot is engaged (main.lua only calls tick() while active()). While engaged,
 -- tick() runs every config.autopilot_tick_ms (200 ms) on the game thread and touches only the one loco it holds
@@ -6,8 +10,10 @@
 --
 -- Controls: the same host-side setters engine_control uses (commands.lua CONTROL_METHODS): regulator
 -- ControlsSetRegulatorValue / SetRegulatorValue, brake ControlsSetBrakeValue / SetBrakeValue, tried in that order
--- with a readback, and the one that sticks is kept for the session. The reverser is NEVER written: cruise runs in
--- the direction the reverser is already set to, and moving the reverser counts as a manual override.
+-- with a readback, and the one that sticks is kept for the session. The lead's reverser is NEVER written: cruise runs
+-- in the direction the reverser is already set to, and moving the reverser counts as a manual override. (XZX-37:
+-- only the helpers' reversers are set, once at engage, to lead x facing, with ControlsSetReverserValue /
+-- SetReverserValue.)
 --
 -- Manual override: the regulator, brake and reverser are read every tick and compared with what the autopilot last
 -- wrote (the readback right after its own write). A difference of more than autopilot_override_eps means a player
@@ -17,9 +23,10 @@
 local FRAME_CLASSES = { "Framecar", "AFramecar" }
 local REG_METHODS = { "ControlsSetRegulatorValue", "SetRegulatorValue" }
 local BRAKE_METHODS = { "ControlsSetBrakeValue", "SetBrakeValue" }
+local REV_METHODS = { "ControlsSetReverserValue", "SetReverserValue" }
 local G = 9.81
 
-return function(config, util, ipc, export)
+return function(config, util, ipc, export, mu)
     local M = {}
     local sess = nil       -- the engaged session
     local last = nil       -- status of the last session after it ended (shown by the map)
@@ -63,8 +70,8 @@ return function(config, util, ipc, export)
     -- A method "sticks" when the readback moves to the value. A method that leaves the readback where it was
     -- (ControlsSetRegulatorValue on some locos) is skipped, so a small step cannot be mistaken for success.
     local function set_control(s, which, value)
-        local methods = which == "reg" and REG_METHODS or BRAKE_METHODS
-        local reader = which == "reg" and read_reg or read_brake
+        local methods = which == "reg" and REG_METHODS or (which == "rev" and REV_METHODS or BRAKE_METHODS)
+        local reader = which == "reg" and read_reg or (which == "rev" and read_rev or read_brake)
         local key = which .. "_method"
         local order = {}
         if s[key] then order[1] = s[key] end
@@ -168,7 +175,14 @@ return function(config, util, ipc, export)
             brake = s.brake_w and math.floor(s.brake_w * 100 + 0.5) / 100 or nil,
             decel = s.decel and math.floor(s.decel * 1000 + 0.5) / 1000 or nil,
             since = s.since, ended = s.ended,
+            loco_count = 1 + #(s.helpers or {}), helpers = s.helpers_status or {},
         }
+    end
+    -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
+    local function helpers_status(s)
+        local out = {}
+        for _, h in ipairs(s.helpers or {}) do out[#out + 1] = { id = h.id, facing = h.rel } end
+        s.helpers_status = out
     end
     function M.status()
         if sess then return status_of(sess) end
@@ -180,15 +194,30 @@ return function(config, util, ipc, export)
         local st = M.status()
         local kv = {}
         local keys = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
-            "regulator", "brake", "decel", "since", "ended" }
+            "regulator", "brake", "decel", "since", "ended", "loco_count" }
         for _, k in ipairs(keys) do
             if st[k] ~= nil then kv[#kv + 1] = { k, st[k] } end
+        end
+        if st.helpers and #st.helpers > 0 then
+            local hs = {}
+            for _, h in ipairs(st.helpers) do hs[#hs + 1] = util.omap({ { "id", h.id }, { "facing", h.facing } }) end
+            kv[#kv + 1] = { "helpers", util.arr(hs) }
         end
         if st.active == nil then kv[#kv + 1] = { "active", false } end
         return util.omap(kv)
     end
 
     function M.active() return sess ~= nil end
+    -- XZX-37: is loco `id` driven by the autopilot (the lead or one of its helpers)? mu.lua stays off those.
+    function M.drives(id)
+        if not sess or id == nil then return false end
+        local want = tostring(id):upper()
+        if tostring(sess.id):upper() == want then return true end
+        for _, h in ipairs(sess.helpers or {}) do
+            if tostring(h.id):upper() == want then return true end
+        end
+        return false
+    end
 
     -- action: "none" (manual override / loco gone: touch nothing), "coast" (regulator 0),
     -- "safe" (regulator 0 + autopilot_safe_brake), "arrived" (regulator 0 + full brake)
@@ -209,6 +238,13 @@ return function(config, util, ipc, export)
                 wrote = wrote .. ", brake " .. (okb and string.format("%.2f", bv) or "not set")
                 s.brake_w = okb and bv or s.brake_w
             end
+            for _, h in ipairs(s.helpers or {}) do
+                if util.alive(h.car) then
+                    set_control(h, "reg", 0)
+                    if b then set_control(h, "brake", b) end
+                end
+            end
+            if s.helpers and #s.helpers > 0 then wrote = wrote .. string.format(" (and %d helper loco(s))", #s.helpers) end
         end
         s.active = false
         s.phase = phase or "disengaged"
@@ -294,17 +330,86 @@ return function(config, util, ipc, export)
             s.decel = decel
             s.decel_max = decel
         end
+        -- XZX-37: the other locos of the train (MU sync on): reverser = lead x relative facing, same regulator / brake
+        s.helpers = {}
+        if mu and mu.helpers_for then
+            for _, h in ipairs(mu.helpers_for(s.id) or {}) do
+                local label = "#" .. tostring(h.n or "?") .. " " .. tostring(h.id)
+                local hr = { car = h.car, id = h.id, rel = h.rel, n = h.n, label = label,
+                    reg_part = h.reg_part, brake_part = h.brake_part, rev_part = h.rev_part }
+                local want = s.rev0 * h.rel
+                local rv = read_rev(hr)
+                if rv == nil then return false, "reverser not readable on helper loco " .. label end
+                if math.abs(rv - want) > 0.05 then
+                    local ok, got = set_control(hr, "rev", want)
+                    if not ok then return false, "could not set the reverser on helper loco " .. label .. " (MU)" end
+                    rv = got
+                end
+                hr.rev0 = rv
+                local okr, gr = set_control(hr, "reg", s.reg_w)
+                local okb, gb = set_control(hr, "brake", s.brake_w)
+                if not okr or not okb then return false, "could not set the levers on helper loco " .. label .. " (MU)" end
+                hr.reg_w, hr.brake_w = gr, gb
+                s.helpers[#s.helpers + 1] = hr
+            end
+        end
+        helpers_status(s)
         if sess then stop("replaced by a new autopilot on " .. tostring(s.id), "coast", "disengaged", true) end
         sess = s
         s.v = math.abs(util.read_number(car, "VelocityMetersPerSecond") or 0)
         local msg = string.format("%s engaged: target %.1f m/s, regulator %.2f, brake %.2f, reverser %.2f", mode, target,
             s.reg_w, s.brake_w, s.rev0)
         if s.route then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
+        if #s.helpers > 0 then
+            local parts = {}
+            for _, h in ipairs(s.helpers) do parts[#parts + 1] = h.label .. (h.rel < 0 and " reversed" or "") .. string.format(" rev %.2f", h.rev0) end
+            msg = msg .. string.format(", %d locos (MU: %s)", 1 + #s.helpers, table.concat(parts, ", "))
+        end
         util.log("autopilot: " .. msg .. " loco " .. tostring(s.id))
         return true, msg
     end
 
     -- ---- control loop ---------------------------------------------------------------------------------
+    -- The lead's lever and then the same value on every helper. ok, readback (lead) or false, why.
+    local function write_all(s, which, value)
+        local name = which == "reg" and "regulator" or "brake"
+        local ok, got = set_control(s, which, value)
+        if not ok then return false, name .. " setter did not stick" end
+        s[which .. "_w"] = got
+        for _, h in ipairs(s.helpers or {}) do
+            local okh, goth = set_control(h, which, value)
+            if not okh then return false, name .. " setter did not stick on helper loco " .. h.label end
+            h[which .. "_w"] = goth
+        end
+        return true, got
+    end
+
+    -- XZX-37: helpers: drop the gone / uncoupled ones, then override and wheel slip. Returns slip, or nil after stop().
+    local function check_helpers(s, eps)
+        local slip = false
+        local hs = s.helpers
+        if not hs or #hs == 0 then return false end
+        local changed = false
+        for i = #hs, 1, -1 do
+            local h = hs[i]
+            local gone = not util.alive(h.car)
+            local apart = (not gone) and mu and mu.linked and not mu.linked(s.id, h.id)
+            if gone or apart then
+                util.log("autopilot: helper loco " .. h.label .. (gone and " is gone" or " is no longer coupled (or MU sync is off)") .. ", dropped")
+                table.remove(hs, i)
+                changed = true
+            end
+        end
+        if changed then helpers_status(s) end
+        for _, h in ipairs(hs) do
+            local reg, brake, rev = read_reg(h), read_brake(h), read_rev(h)
+            if reg and h.reg_w and math.abs(reg - h.reg_w) > eps then stop("manual override (regulator on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then stop("manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if rev and h.rev0 and math.abs(rev - h.rev0) > 0.1 then stop("manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if util.read_bool_opt(h.car, "bWheelSlip") == true then slip = true end
+        end
+        return slip
+    end
     local function speed_target(s)
         if s.mode ~= "auto_stop" then return s.target_ms end
         local rem_m = (s.remaining - s.tol * 0.5) / 100
@@ -333,6 +438,9 @@ return function(config, util, ipc, export)
         if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop("manual override (regulator)", "none", "disengaged"); return end
         if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop("manual override (brake)", "none", "disengaged"); return end
         if rev and s.rev0 and math.abs(rev - s.rev0) > 0.1 then stop("manual override (reverser)", "none", "disengaged"); return end
+        local helper_slip = check_helpers(s, eps)
+        if helper_slip == nil then return end
+        s.helper_slip = helper_slip
 
         -- derailed: a car on the rails is never tilted this far (the steepest grades are a few degrees)
         -- (measured against the attitude at engage, so a model with an odd root rotation cannot trip it)
@@ -383,9 +491,8 @@ return function(config, util, ipc, export)
             if s.stopping then
                 s.phase = "braking"
                 if s.reg_w and s.reg_w > 0.005 then
-                    local ok, got = set_control(s, "reg", 0)
-                    if not ok then stop("regulator setter did not stick", "safe", "disengaged", false); return end
-                    s.reg_w = got
+                    local ok, why = write_all(s, "reg", 0)
+                    if not ok then stop(why, "safe", "disengaged", false); return end
                 end
                 s.reg_cmd = 0
                 local rem_m = s.remaining / 100
@@ -413,9 +520,8 @@ return function(config, util, ipc, export)
                     end
                 end
                 if math.abs(b - (s.brake_w or 0)) >= 0.01 then
-                    local ok, got = set_control(s, "brake", b)
-                    if not ok then stop("brake setter did not stick", "safe", "disengaged", false); return end
-                    s.brake_w = got
+                    local ok, why = write_all(s, "brake", b)
+                    if not ok then stop(why, "safe", "disengaged", false); return end
                 end
                 s.brake_cmd = b
                 if v < cfg("autopilot_stopped_ms", 0.15) then
@@ -455,7 +561,7 @@ return function(config, util, ipc, export)
         local acc = dt > 0 and (v - v_prev) / dt or 0
         s.acc = s.acc and (0.6 * s.acc + 0.4 * acc) or acc
 
-        local slip = util.read_bool_opt(s.car, "bWheelSlip") == true
+        local slip = util.read_bool_opt(s.car, "bWheelSlip") == true or s.helper_slip == true
         if slip then
             -- trim the regulator straight away, then come back gently after the slip clears
             reg_cmd = math.max(0, reg_cmd * cfg("autopilot_slip_cut", 0.6))
@@ -504,14 +610,12 @@ return function(config, util, ipc, export)
 
         s.reg_cmd, s.brake_cmd = reg_cmd, brake_cmd
         if math.abs(reg_cmd - (s.reg_w or 0)) >= 0.01 or (reg_cmd == 0 and (s.reg_w or 0) > 0.005) then
-            local ok, got = set_control(s, "reg", reg_cmd)
-            if not ok then stop("regulator setter did not stick", "safe", "disengaged", false); return end
-            s.reg_w = got
+            local ok, why = write_all(s, "reg", reg_cmd)
+            if not ok then stop(why, "safe", "disengaged", false); return end
         end
         if math.abs(brake_cmd - (s.brake_w or 0)) >= 0.01 or (brake_cmd == 0 and (s.brake_w or 0) > 0.005) then
-            local ok, got = set_control(s, "brake", brake_cmd)
-            if not ok then stop("brake setter did not stick", "safe", "disengaged", false); return end
-            s.brake_w = got
+            local ok, why = write_all(s, "brake", brake_cmd)
+            if not ok then stop(why, "safe", "disengaged", false); return end
         end
     end
 

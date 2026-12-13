@@ -301,6 +301,7 @@ return function(config, util, ipc)
         end
         if reverser == nil then reverser = util.read_number(obj, "ReverserInput") end
         local brake_v = brake and util.read_number(brake, "BrakeValue") or util.read_number(obj, "BrakeInput")
+        local cf, cr = frame_link(obj, "CoupledCarFront"), frame_link(obj, "CoupledCarRear")
         local ftype = freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil
         local fmax
         if S.fmax then
@@ -362,9 +363,15 @@ return function(config, util, ipc)
                 { "water", util.read_number(tender, "CurrentWaterAmount") },
                 { "water_max", util.read_number(tender, "MaxWaterAmount") },
             }) or nil },
-            { "coupled_front", frame_link(obj, "CoupledCarFront") },
-            { "coupled_rear", frame_link(obj, "CoupledCarRear") },
+            { "coupled_front", cf },
+            { "coupled_rear", cr },
         })
+        -- XZX-37: the coupler graph for MU sync (only cars with a coupled neighbour; no extra reads)
+        local links = state.links_build
+        if links and (cf or cr) then
+            links[id] = { f = cf, r = cr, loco = (S.loco and (reg ~= nil or rev ~= nil)) and true or false, obj = obj,
+                reg = reg, rev = rev, brake = brake }
+        end
         add_optional(row, obj, S, pitch)
         return row
     end
@@ -620,6 +627,7 @@ return function(config, util, ipc)
             { "rescue_car", config.allow_rescue_car == true },
             { "uncouple", config.allow_uncouple ~= false },
             { "autopilot", config.allow_autopilot ~= false },
+            { "mu_sync", config.allow_mu_sync ~= false },
         })
     end
 
@@ -647,6 +655,16 @@ return function(config, util, ipc)
         return util.omap({ { "active", false } })
     end
 
+    -- XZX-37: multi-loco trains and their MU sync state (set by main.lua through set_mu)
+    local mu_mod = nil
+    local function mu_block()
+        if mu_mod then
+            local ok, v = pcall(mu_mod.status_omap)
+            if ok and v then return v end
+        end
+        return util.omap({ { "allowed", false }, { "consists", util.arr({}) } })
+    end
+
     local function shell(gm, in_menu, grace, world)
         state.seq = state.seq + 1
         return util.omap({
@@ -668,6 +686,7 @@ return function(config, util, ipc)
             { "turntables", util.arr({}) },
             { "ipc", ipc_block() },
             { "autopilot", autopilot_block() },
+            { "mu", mu_block() },
         })
     end
 
@@ -720,6 +739,7 @@ return function(config, util, ipc)
         state.switch_objs = nil
         state.track_job = nil
         state.last_track_at = 0
+        if mu_mod then pcall(mu_mod.reset) end
     end
 
     local function mark_new_load(reason)
@@ -957,7 +977,14 @@ return function(config, util, ipc)
         perf_add("find", (os.clock() - t) * 1000)
 
         t = os.clock()
+        state.links_build = mu_mod and {} or nil
         local frame_rows, frame_full = util.each(frames, export_frame, config.max_actors)
+        if mu_mod and state.links_build then
+            -- (on a client the levers are the host's: MU sync runs on the host only, like engine_control)
+            local ok_mu, err_mu = pcall(mu_mod.on_graph, looks_like_host(gm) and state.links_build or {})
+            if not ok_mu then util.log("MU graph error: " .. tostring(err_mu)) end
+        end
+        state.links_build = nil
         local cache = state.frame_cache
         for id, E in pairs(cache) do
             if E.seen ~= n then cache[id] = nil end
@@ -1038,6 +1065,10 @@ return function(config, util, ipc)
 
     function M.set_autopilot(ap)
         autopilot_mod = ap
+    end
+
+    function M.set_mu(m)
+        mu_mod = m
     end
 
     function M.boot_id()

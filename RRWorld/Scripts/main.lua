@@ -57,10 +57,17 @@ local ok_boot, boot_err = pcall(function()
     util.set_log(log)
     local ipc = load_sibling("ipc")(config, util)
     local export = load_sibling("export")(config, util, ipc)
+    -- XZX-37: MU sync for trains with 2+ locos. Costs nothing while no such train exists. Optional: a missing
+    -- mu.lua only turns the feature off.
+    local mu = nil
+    local ok_mu, mu_or_err = pcall(function() return load_sibling("mu")(config, util) end)
+    if ok_mu then mu = mu_or_err else log("MU sync unavailable: " .. tostring(mu_or_err)) end
+    if mu and export.set_mu then export.set_mu(mu) end
     -- XZX-36: cruise control / auto-stop. Costs nothing until a loco is engaged.
-    local autopilot = load_sibling("autopilot")(config, util, ipc, export)
+    local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu)
     if export.set_autopilot then export.set_autopilot(autopilot) end
-    local commands = load_sibling("commands")(config, util, ipc, export, autopilot)
+    if mu then mu.set_autopilot(autopilot) end
+    local commands = load_sibling("commands")(config, util, ipc, export, autopilot, mu)
 
     log("bridge dir " .. config.bridge_dir)
     log("commands enabled: " .. tostring(commands.enabled))
@@ -81,6 +88,8 @@ local ok_boot, boot_err = pcall(function()
     local ap_every = math.max(1, math.floor(math.max(100, config.autopilot_tick_ms or 200) / poll_ms + 0.5))
     local ap_last = nil
     local ap_count = 0
+    local mu_every = math.max(1, math.floor(math.max(100, config.mu_tick_ms or 200) / poll_ms + 0.5))
+    local mu_count = 0
 
     local function game_tick()
         last_tick = os.time()
@@ -109,6 +118,17 @@ local ok_boot, boot_err = pcall(function()
         else
             ap_last = nil
             ap_count = 0
+        end
+        -- XZX-37: MU sync step every mu_tick_ms, only while a train with 2+ locos exists
+        if mu and mu.active() then
+            mu_count = mu_count + 1
+            if mu_count >= mu_every then
+                mu_count = 0
+                local ok_mu_t, err_mu_t = pcall(mu.tick)
+                if not ok_mu_t then log("MU error: " .. tostring(err_mu_t)) end
+            end
+        else
+            mu_count = 0
         end
         until_export = until_export - 1
         if ran or until_export <= 0 then
@@ -221,6 +241,7 @@ local ok_boot, boot_err = pcall(function()
         RegisterLoadMapPostHook(function()
             export.on_load_map()
             pcall(autopilot.reset, "world loaded")
+            if mu then pcall(mu.reset) end
             -- A load is a natural hitch: start the stall clock fresh, then check.
             last_tick = os.time()
             local ok, err = pcall(check_stall, "load-map")

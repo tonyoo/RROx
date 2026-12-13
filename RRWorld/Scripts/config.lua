@@ -72,4 +72,12 @@ return {
     autopilot_slip_recover_per_s = 0.03,
     autopilot_stuck_s = 20,             -- regulator wide open and not moving this long = safe stop
     autopilot_derail_tilt_deg = 20,     -- loco pitched or rolled more than this = derailed, safe stop
+    -- XZX-37 MU sync: in a train with 2+ locos the regulator, brake and reverser move together (in game and from
+    -- the map), the reverser with each loco's relative facing, and cruise / auto-stop drive every loco. The map's
+    -- "Sync locos (MU)" switch turns it off for one train; mu_sync_default = false makes it opt-in per train;
+    -- allow_mu_sync = false turns the feature off entirely.
+    allow_mu_sync = true,
+    mu_sync_default = true,
+    mu_tick_ms = 200,                   -- sync step (nothing runs while no train has 2+ locos)
+    mu_sync_eps = 0.03,                 -- a lever moved by more than this since the last step is followed
 }
