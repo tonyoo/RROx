@@ -49,11 +49,11 @@ function peerIp(req) {
 }
 
 function createShare(opts) {
-    const remote = !!opts.remote;
+    let remote = !!opts.remote;   // XZX-41: can be switched live from Settings
     const port = opts.port;
     const log = opts.log || function () {};
-    const publicHostCfg = String(opts.publicHost || "").trim();
-    const publicPort = Number(opts.publicPort) || port;
+    let publicHostCfg = String(opts.publicHost || "").trim();
+    let publicPort = Number(opts.publicPort) || port;
     const ttlMs = Math.max(1, Number(opts.linkTtlHours) || 24) * 3600 * 1000;
 
     const invites = new Map();   // id -> {id, kind, token, created, expires, note}
@@ -102,7 +102,7 @@ function createShare(opts) {
     }
 
     function createInvite(kind) {
-        if (!remote) throw httpError(409, "remote access is off; set \"remote\": true in rrmap.json and restart the map");
+        if (!remote) throw httpError(409, "remote access is off; turn on Share the map in Settings");
         if (kind !== "view" && kind !== "full") throw httpError(400, "kind must be view or full");
         prune();
         if (invites.size >= MAX_INVITES) throw httpError(409, "too many open links; revoke some first");
@@ -233,7 +233,15 @@ function createShare(opts) {
     }
 
     return {
-        remote: remote,
+        get remote() { return remote; },
+        // XZX-41: switch remote access on or off while the server runs.
+        setRemote: function (on) { remote = !!on; },
+        // XZX-41: the public host / port used to build invite links ("" / 0 = auto).
+        setPublic: function (host, pport) {
+            publicHostCfg = String(host || "").trim();
+            publicPort = Number(pport) || port;
+        },
+        getPublic: function () { return { host: publicHostCfg, port: publicPort }; },
         isLocal: isLocal,
         peerIp: peerIp,
         authorize: authorize,

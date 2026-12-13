@@ -564,3 +564,15 @@ body.route-picking #map { cursor: crosshair; }
 .mu-sync .ap-title { color: #7fe0a8; }
 .mu-sync .mu-note { margin: 6px 0 0; }
 .mu-sync button.mu-toggle.primary { background: #1f6f4a; border-color: #7fe0a8; }
+
+/* Share the map setting in Settings (XZX-41) */
+#share-settings { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+#share-settings h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+#share-settings .share-field input { width: 96px; background: #243028; color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 12px; }
+#share-settings .share-toggle input { width: 18px; height: 18px; cursor: pointer; }
+#share-settings p { margin: 6px 0 0; font-size: 12px; }
+#share-settings .share-status { color: #8fd18f; }
+#share-settings .share-status.bad { color: #ff8a7a; }
+#share-settings .share-status:empty { display: none; }
+#settings { max-height: calc(100% - 80px); overflow: auto; }
+#share-settings .share-field span { flex: 0 0 auto; }

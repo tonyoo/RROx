@@ -99,7 +99,24 @@
             body.appendChild(el("p", "share-warn", state.warning));
             body.appendChild(el("p", "share-note", state.forward));
             if (!state.remote) {
-                body.appendChild(el("p", "share-off", "Remote access is off. Add \"remote\": true to RRMap\\rrmap.json and restart the map to turn it on."));
+                body.appendChild(el("p", "share-off", "Remote access is off."));
+                var on = el("button", null, "Turn on remote sharing");
+                on.type = "button";
+                on.title = "Same as Settings > Share the map";
+                on.addEventListener("click", function () {
+                    on.disabled = true;
+                    postJson("/api/share/settings", { remote: true }).then(function () {
+                        var tries = 0;
+                        (function wait() {
+                            getJson("/api/share").then(function (r) {
+                                if (r.ok && r.doc.remote) { state = r.doc; render(); try { document.dispatchEvent(new CustomEvent("raillink-share-changed")); } catch (e) {} return; }
+                                if (++tries < 40) setTimeout(wait, 250); else { error = "remote sharing did not come on; see Settings"; render(); }
+                            }, function () { if (++tries < 40) setTimeout(wait, 250); });
+                        })();
+                    }, function (e) { error = e.message; render(); });
+                });
+                body.appendChild(on);
+                body.appendChild(el("p", "share-note", "You can also use Settings > Share the map."));
                 return;
             }
             var pub = state.public || {};
@@ -193,6 +210,7 @@
             if (open) { refresh(); timer = setInterval(function () { if (!panel.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") refresh(); }, 5000); }
         }
         btn.addEventListener("click", function () { setOpen(panel.hidden); });
+        document.addEventListener("raillink-share-changed", function () { created = null; error = ""; refresh(); });
         close.addEventListener("click", function () { setOpen(false); });
         render();
     }

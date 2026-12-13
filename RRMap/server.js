@@ -21,7 +21,7 @@ const REPO = path.resolve(ROOT, "..");
 const bridge = require("./bridge")(BRIDGE);
 const { readSnapshot, readEvents, buildCommand, appendCommand } = bridge;
 const { HubClient } = require("./hubclient");
-const { createShare, invitePage, noAccessPage, httpError } = require("./share");
+const { createShare, invitePage, noAccessPage, httpError, isLoopbackAddr } = require("./share");
 
 // ipc mode: "auto" (hub if it is running, files otherwise), "files" (never use the hub; the panic
 // switch), or "hub" (prefer the hub; still falls back to files when it is down so the map keeps working).
@@ -174,6 +174,12 @@ function send(res, code, body, type) {
         "Content-Length": buf.length,
         "Cache-Control": "no-store",
     });
+    res.end(buf);
+}
+// XZX-41: like sendJson, but asks the client to close the connection (used before a listener rebind).
+function sendJsonClose(res, code, obj) {
+    const buf = Buffer.from(JSON.stringify(obj));
+    res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Content-Length": buf.length, "Cache-Control": "no-store", "Connection": "close" });
     res.end(buf);
 }
 
@@ -349,6 +355,186 @@ function hostOk(req) {
     return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(req.headers.host || ""));
 }
 
+// ---- XZX-41: Share the map setting (localhost only) ------------------------------------------
+// GET /api/share/settings reads it, POST updates it. The change is saved in rrmap.json (ROOT) and applied
+// live by rebinding the listener between 127.0.0.1 and 0.0.0.0. The hub (127.0.0.1:4733) is not touched.
+// The rebind runs after the POST response has been sent and its connection closed (server.close waits for
+// open connections), so the POST answers {rebinding: true} and the page polls GET until rebinding is false.
+const SETTINGS_FILE = path.join(ROOT, "rrmap.json");
+const ENV_REMOTE = process.env.RRMAP_REMOTE === "1";
+
+const sockets = new Set();
+let boundHost = HOST;
+let boundPort = null;
+let rebinding = false;
+let pendingRebind = null;     // {host, keep, done: [resolve]}
+let lastRebind = null;        // {ok, error, host, at}
+
+function readSettingsDoc() {
+    let raw;
+    try { raw = fs.readFileSync(SETTINGS_FILE, "utf8"); } catch (e) {
+        if (e.code === "ENOENT") return {};
+        throw httpError(500, "cannot read rrmap.json: " + e.message);
+    }
+    const text = raw.replace(/^\uFEFF/, "");
+    if (!text.trim()) return {};
+    let doc;
+    try { doc = JSON.parse(text); } catch (e) { throw httpError(409, "rrmap.json is not valid JSON; fix it by hand first"); }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw httpError(409, "rrmap.json is not a JSON object; fix it by hand first");
+    return doc;
+}
+
+function writeSettingsDoc(doc) {
+    const tmp = SETTINGS_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n", { encoding: "utf8" });   // UTF-8, no BOM
+    fs.renameSync(tmp, SETTINGS_FILE);
+}
+
+function settingsView() {
+    let doc = {}, fileError = null;
+    try { doc = readSettingsDoc(); } catch (e) { fileError = e.message; }
+    const pub = share.getPublic();
+    return {
+        remote: share.remote,
+        file_remote: doc.remote === true,
+        public_host: typeof doc.public_host === "string" ? doc.public_host : "",
+        public_port: doc.public_port == null ? null : doc.public_port,
+        effective_public_host: pub.host,
+        port: PORT,
+        bound: boundHost,
+        bound_port: boundPort,
+        rebinding: rebinding || !!pendingRebind,
+        last_rebind: lastRebind,
+        env_remote: ENV_REMOTE,
+        env_public_host: !!process.env.RRMAP_PUBLIC_HOST,
+        env_public_port: !!process.env.RRMAP_PUBLIC_PORT,
+        file: SETTINGS_FILE,
+        file_error: fileError,
+        forward: "Forward TCP " + PORT + " and allow it in Windows Firewall. Links reset when the map restarts.",
+    };
+}
+
+function cleanHost(v) {
+    const h = String(v == null ? "" : v).trim();
+    if (!h) return "";
+    if (h.length > 253 || !/^[A-Za-z0-9.\-:\[\]]+$/.test(h) || !/[A-Za-z0-9]/.test(h)) throw httpError(400, "public IP / hostname may only contain letters, digits, dots, dashes and colons");
+    return h;
+}
+function cleanPort(v) {
+    if (v == null || String(v).trim() === "") return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 65535) throw httpError(400, "port must be a whole number from 1 to 65535");
+    return n;
+}
+
+function closeServer() {
+    return new Promise(function (resolve) { server.close(function () { resolve(); }); });
+}
+function listenOn(host) {
+    return new Promise(function (resolve, reject) {
+        const onErr = function (e) { server.removeListener("listening", onOk); reject(e); };
+        const onOk = function () { server.removeListener("error", onErr); resolve(); };
+        server.once("error", onErr);
+        server.once("listening", onOk);
+        server.listen(PORT, host);
+    });
+}
+function dropSockets(keep) {
+    sockets.forEach(function (sock) {
+        if (sock === keep) return;
+        try { sock.destroy(); } catch (e) {}
+        sockets.delete(sock);
+    });
+}
+
+// Moves the listener to host. Every other connection is closed (localhost pages reconnect by themselves).
+async function rebind(host, keep) {
+    const old = boundHost;
+    rebinding = true;
+    try {
+        if (server.listening) {
+            const closed = closeServer();
+            dropSockets(keep);
+            await closed;
+        }
+        await listenOn(host);
+        boundHost = host;
+        lastRebind = { ok: true, error: null, host: host, at: Date.now() };
+        console.log("share: listening on " + host + ":" + PORT);
+    } catch (e) {
+        let back = "";
+        try { if (!server.listening) { await listenOn(old); boundHost = old; back = "; listening on " + old + " again"; } } catch (e2) { back = "; could not listen again (" + e2.message + ")"; }
+        lastRebind = { ok: false, error: "could not listen on " + host + ":" + PORT + " (" + e.message + ")" + back + "; restart the map", host: boundHost, at: Date.now() };
+        console.log("share: " + lastRebind.error);
+    }
+    rebinding = false;
+}
+
+async function runPendingRebind() {
+    const p = pendingRebind;
+    if (!p) return;
+    pendingRebind = null;
+    await rebind(p.host, null);
+    // Remote only counts as on when the listener really accepts outside connections.
+    if (p.wantRemote && lastRebind && lastRebind.ok) share.setRemote(true);
+    if (!p.wantRemote) share.setRemote(false);
+    p.done.forEach(function (r) { r(); });
+}
+
+// Called when a socket closes: the settings POST connection closing starts the waiting rebind.
+function socketClosed(sock) {
+    sockets.delete(sock);
+    if (pendingRebind && pendingRebind.keep === sock) runPendingRebind();
+}
+
+async function applyShareSettings(body, keepSock) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw httpError(400, "bad settings");
+    if (rebinding || pendingRebind) throw httpError(409, "a change is still being applied; try again in a moment");
+    const doc = readSettingsDoc();   // throws if the file is broken, so nothing is overwritten
+    if (body.remote !== undefined && typeof body.remote !== "boolean") throw httpError(400, "remote must be true or false");
+    if (body.remote !== undefined) doc.remote = body.remote;
+    if (body.public_host !== undefined) {
+        const h = cleanHost(body.public_host);
+        if (h) doc.public_host = h; else delete doc.public_host;
+    }
+    if (body.public_port !== undefined) {
+        const n = cleanPort(body.public_port);
+        if (n) doc.public_port = n; else delete doc.public_port;
+    }
+    writeSettingsDoc(doc);
+    share.setPublic(process.env.RRMAP_PUBLIC_HOST || doc.public_host || "", process.env.RRMAP_PUBLIC_PORT || doc.public_port || 0);
+    const wantRemote = ENV_REMOTE || doc.remote === true;
+    let revoked = false;
+    if (!wantRemote) {
+        // Off: nobody remote stays connected, even if the rebind fails.
+        share.revokeAll();
+        share.setRemote(false);
+        revoked = true;
+        dropRemoteSockets(keepSock);
+    }
+    const wantHost = wantRemote ? "0.0.0.0" : "127.0.0.1";
+    let rebindPlanned = false;
+    if (boundHost !== wantHost) {
+        pendingRebind = { host: wantHost, keep: keepSock, wantRemote: wantRemote, done: [] };
+        rebindPlanned = true;
+        // Safety net: if the connection never reports closed, rebind anyway.
+        setTimeout(function () { if (pendingRebind && pendingRebind.keep === keepSock) runPendingRebind(); }, 1500);
+    }
+    const view = settingsView();
+    view.rebinding = rebindPlanned;
+    view.revoked = revoked;
+    view.env_override = ENV_REMOTE && body.remote === false;
+    return view;
+}
+
+function dropRemoteSockets(keep) {
+    sockets.forEach(function (sock) {
+        if (sock === keep || isLoopbackAddr(sock.remoteAddress)) return;
+        try { sock.destroy(); } catch (e) {}
+        sockets.delete(sock);
+    });
+}
+
 const server = http.createServer(async function (req, res) {
     try {
         const url = new URL(req.url, "http://127.0.0.1");
@@ -369,6 +555,23 @@ const server = http.createServer(async function (req, res) {
                 return;
             }
             send(res, got && got.limited ? 429 : 403, invitePage("", null), "text/html; charset=utf-8");
+            return;
+        }
+        if (url.pathname === "/api/share/settings") {
+            if (!share.isLocal(req)) throw httpError(403, "host only");
+            if (req.method === "GET") {
+                sendJson(res, 200, settingsView());
+                return;
+            }
+            if (req.method === "POST") {
+                checkLocalWrite(req);
+                let body;
+                try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { throw new Error("bad json"); }
+                const out = await applyShareSettings(body, req.socket);
+                if (out.rebinding) sendJsonClose(res, 200, out); else sendJson(res, 200, out);
+                return;
+            }
+            sendJson(res, 405, { error: "method not allowed" });
             return;
         }
         if (!auth.kind) {
@@ -537,7 +740,13 @@ const server = http.createServer(async function (req, res) {
     }
 });
 
+server.on("connection", function (sock) {
+    sockets.add(sock);
+    sock.on("close", function () { socketClosed(sock); });
+});
+server.on("error", function (e) { console.log("map server error: " + e.message); });
 server.listen(PORT, HOST, function () {
+    boundPort = server.address() && server.address().port;
     console.log("RailLink map at http://" + (REMOTE ? "127.0.0.1" : HOST) + ":" + PORT + "/");
     if (REMOTE) {
         console.log("REMOTE ACCESS IS ON (listening on " + HOST + ":" + PORT + "). Only people with an invite link get in; links die when this restarts.");
