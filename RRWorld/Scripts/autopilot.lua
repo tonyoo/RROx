@@ -24,13 +24,16 @@
 -- moved a lever, and the autopilot lets go at once without touching anything ("manual override").
 --
 -- XZX-44: hold boiler pressure with the cutoff. While cruise or auto-stop drives a steam loco (one with a MyBoiler
--- that has a MaxBoilerPressure), the autopilot may shorten the reverser (cutoff) when the boiler pressure of the
--- worst loco in the train falls below autopilot_pressure_low x MaxBoilerPressure, in steps of at most
--- autopilot_cutoff_down_per_s, and lets it back out (autopilot_cutoff_up_per_s) once the pressure is above
--- autopilot_pressure_ok and the train needs more pull (below the target, or the regulator at 0.85+), or the boiler is
--- full (autopilot_pressure_full) with the regulator open. Notching stops while the pressure is already rising. It only ever changes the size of the reverser in the direction
--- the driver set: never the sign, never below autopilot_cutoff_min (and never below 0.1, so never neutral), never
--- above the driver's setting at engage. Its own reverser writes are remembered (rev_w) so they are not a manual
+-- that has a MaxBoilerPressure) with pressure hold on, the reverser is kept at autopilot_cutoff_cruise (0.8) in the
+-- driver's direction (moved there rate-limited after engage; the driver's lever only gives the direction). It goes
+-- above 0.8, up to autopilot_cutoff_max (1.0), only while the train needs more pull (below the target speed AND the
+-- regulator near full, autopilot_pull_reg 0.85) and the pressure is healthy, and eases back to 0.8 after. When the
+-- boiler pressure of the worst loco in the train falls below autopilot_pressure_low (0.85) x MaxBoilerPressure it
+-- notches back (below 0.8 if needed, down to autopilot_cutoff_min), at most autopilot_cutoff_down_per_s, stopping
+-- once the pressure is climbing again; pressure comes before pull. It returns up toward 0.8 only above
+-- autopilot_pressure_ok (0.90), so it does not hunt. It only ever changes the size of the reverser in the direction
+-- the driver set: never the sign, never below autopilot_cutoff_min (and never below 0.1, so never neutral). Its own
+-- reverser writes are remembered (rev_w) so they are not a manual
 -- override; a player move of more than 0.1 still is. Helpers (MU) get the same size x their relative facing.
 -- On a stop of any kind the reverser stays where it is. Off with autopilot_hold_pressure = false, per engage
 -- (hold_pressure) or live from the map (action "hold_pressure"). Reads: CurrentBoilerPressure once per tick per
@@ -200,7 +203,7 @@ return function(config, util, ipc, export, mu)
             -- XZX-44
             hold_pressure = s.hold == true, cutoff_state = s.cut_state,
             cutoff = s.rev_w and math.floor(math.abs(s.rev_w) * 100 + 0.5) / 100 or nil,
-            cutoff_max = s.steam and s.cut_set and math.floor(s.cut_set * 100 + 0.5) / 100 or nil,
+            cutoff_max = s.steam and s.cut_limit and math.floor(s.cut_limit * 100 + 0.5) / 100 or nil,
             cutoff_min = s.steam and s.cut_floor and math.floor(s.cut_floor * 100 + 0.5) / 100 or nil,
             boiler_psi = s.psi and math.floor(s.psi * 10 + 0.5) / 10 or nil,
             boiler_max_psi = s.psi_max and math.floor(s.psi_max * 10 + 0.5) / 10 or nil,
@@ -417,6 +420,7 @@ return function(config, util, ipc, export, mu)
         return not bad
     end
     -- One cutoff step (every tick while engaged). s.need_pull is from the previous tick's control step.
+    -- XZX-44b: baseline 0.8; above it only for extra pull with healthy pressure; below it to keep pressure over 85%.
     local function manage_cutoff(s, dt)
         if not s.steam then return end
         local frac = read_boiler(s)
@@ -424,10 +428,14 @@ return function(config, util, ipc, export, mu)
             if not s.hold then s.cut_state = "off" end
             return
         end
-        local low = cfg("autopilot_pressure_low", 0.80)
+        local low = cfg("autopilot_pressure_low", 0.85)
         local okp = math.max(low + 0.02, cfg("autopilot_pressure_ok", 0.90))
-        local floor, cap = s.cut_floor, s.cut_set
-        local cut = clamp(s.cut or cap, floor, cap)
+        local base = clamp(cfg("autopilot_cutoff_cruise", 0.8), 0.1, 1)
+        local top = clamp(cfg("autopilot_cutoff_max", 1.0), base, 1)
+        local floor = math.min(s.cut_floor, base)
+        local down = cfg("autopilot_cutoff_down_per_s", 0.05)
+        local up = cfg("autopilot_cutoff_up_per_s", 0.03)
+        local cut = clamp(s.cut or math.abs(s.rev_w or s.rev0), 0, top)
         -- pressure trend (share of max per second, smoothed): notching stops once the pressure is climbing again,
         -- so the cutoff settles where the boiler keeps up instead of running down to the floor
         if s.pfrac_prev and dt > 0 then
@@ -436,22 +444,51 @@ return function(config, util, ipc, export, mu)
         end
         s.pfrac_prev = frac
         local trend = s.ptrend or 0
+        local extra = s.need_pull == true
         if frac < low then
-            if trend < cfg("autopilot_pressure_rise", 0.001) then
-                cut = math.max(floor, cut - cfg("autopilot_cutoff_down_per_s", 0.05) * dt)
+            -- pressure first: notch back, even while the train needs pull (never below the floor, never below
+            -- where it already is if the driver left it under the floor)
+            if trend < cfg("autopilot_pressure_rise", 0.001) and cut > floor then
+                cut = math.max(floor, cut - down * dt)
             end
+            s.cut_limit = base
             s.cut_state = cut <= floor + 1e-6 and "at floor" or "saving steam"
-        elseif frac >= okp and trend > -0.002 and (s.need_pull or (s.driving and frac >= cfg("autopilot_pressure_full", 0.97))) then
-            cut = math.min(cap, cut + cfg("autopilot_cutoff_up_per_s", 0.03) * dt)
-            s.cut_state = cut >= cap - 1e-6 and "full" or "recovering"
+        elseif frac >= okp and trend > -0.002 then
+            -- healthy pressure
+            if cut < base - 1e-6 then
+                cut = math.min(base, cut + up * dt)
+                s.cut_limit = base
+                s.cut_state = "recovering"
+            elseif extra then
+                cut = math.min(top, cut + up * dt)
+                s.cut_limit = top
+                s.cut_state = "extra power"
+            elseif cut > base + 1e-6 then
+                cut = math.max(base, cut - down * dt)
+                s.cut_limit = base
+                s.cut_state = "easing to 80%"
+            else
+                cut = base
+                s.cut_limit = base
+                s.cut_state = "holding 80%"
+            end
         else
-            s.cut_state = cut >= cap - 0.005 and "full" or "holding"
+            -- between low and ok (hysteresis): hold, but extra cutoff is given back, and a driver's setting above
+            -- the baseline still comes down to it
+            if cut > base + 1e-6 and (not extra or frac < okp) then
+                cut = math.max(base, cut - down * dt)
+                s.cut_state = "easing to 80%"
+            else
+                s.cut_state = cut > base + 0.005 and "extra power" or "holding"
+            end
+            s.cut_limit = (extra and frac >= okp and cut > base + 0.005) and top or base
         end
         s.cut = cut
-        local written = math.abs(s.rev_w or (s.dir * cap))
+        local written = math.abs(s.rev_w or (s.dir * math.abs(s.rev0)))
         local step_min = cfg("autopilot_cutoff_write_step", 0.02)
         local d = math.abs(cut - written)
-        if d >= step_min or (d > 0.005 and (cut <= floor + 1e-6 or cut >= cap - 1e-6)) then
+        local at_end = cut <= floor + 1e-6 or math.abs(cut - base) < 1e-6 or cut >= top - 1e-6
+        if d >= step_min or (d > 0.005 and at_end) then
             write_cutoff(s, cut)
         end
     end
@@ -507,10 +544,10 @@ return function(config, util, ipc, export, mu)
                 return true, string.format("hold pressure %s (no boiler on this train, nothing to do) loco %s", s.hold and "on" or "off", tostring(s.id))
             end
             s.cut_state = s.hold and (s.cut_dead and "setter failed" or "holding") or "off"
-            -- resume from where the reverser is now; the cap stays the driver's setting at engage
+            -- resume from where the reverser is now (on: it then moves toward the 0.8 baseline rate-limited)
             s.cut = math.abs(s.rev_w or s.rev0)
-            local msg = string.format("hold pressure %s, reverser stays at %.2f (driver's setting %.2f) loco %s",
-                s.hold and "on" or "off", s.rev_w or s.rev0, s.dir * s.cut_set, tostring(s.id))
+            local msg = string.format("hold pressure %s, reverser stays at %.2f (moves toward %.2f while on) loco %s",
+                s.hold and "on" or "off", s.rev_w or s.rev0, cfg("autopilot_cutoff_cruise", 0.8), tostring(s.id))
             util.log("autopilot: " .. msg)
             return true, msg
         end
@@ -542,12 +579,14 @@ return function(config, util, ipc, export, mu)
             return false, "put the reverser in gear (the direction to drive) first; the autopilot never moves it"
         end
         s.reg_cmd, s.brake_cmd = s.reg_w, s.brake_w
-        -- XZX-44: cutoff pressure hold. The driver's reverser at engage is the cap; its sign never changes.
+        -- XZX-44: cutoff pressure hold. The driver's reverser at engage gives only the direction; its sign never
+        -- changes. With the hold on the reverser is moved (rate-limited) to the 0.8 baseline.
         s.rev_w = s.rev0
         s.dir = s.rev0 >= 0 and 1 or -1
         s.cut_set = math.abs(s.rev0)
         s.cut = s.cut_set
-        s.cut_floor = math.min(s.cut_set, math.max(cfg("autopilot_cutoff_min", 0.2), 0.1))
+        s.cut_floor = math.max(cfg("autopilot_cutoff_min", 0.2), 0.1)
+        s.cut_limit = clamp(cfg("autopilot_cutoff_cruise", 0.8), 0.1, 1)
         if args.hold_pressure ~= nil then s.hold = args.hold_pressure == true
         else s.hold = cfg("autopilot_hold_pressure", true) == true end
         s.boiler, s.pmax = boiler_of(car)
@@ -604,7 +643,7 @@ return function(config, util, ipc, export, mu)
         for _, h in ipairs(s.helpers) do if h.boiler then s.steam = true end end
         if s.steam then
             read_boiler(s)
-            s.cut_state = s.hold and "full" or "off"
+            s.cut_state = s.hold and (math.abs(s.cut - cfg("autopilot_cutoff_cruise", 0.8)) < 0.005 and "holding 80%" or "setting 80%") or "off"
         else
             s.cut_state = "no boiler"
         end
@@ -762,7 +801,7 @@ return function(config, util, ipc, export, mu)
                 s.stopping = true
             end
             if s.stopping then
-                s.need_pull, s.driving = false, false
+                s.need_pull = false
                 s.phase = "braking"
                 if s.reg_w and s.reg_w > 0.005 then
                     local ok, why = write_all(s, "reg", 0)
@@ -886,9 +925,8 @@ return function(config, util, ipc, export, mu)
             stop(s, why, "safe", "disengaged", false); return
         end
         -- XZX-44: more pull wanted (below the target, or the regulator near full) lets the cutoff back out next tick
-        s.need_pull = brake_cmd <= 0.005 and (err > band or reg_cmd >= cfg("autopilot_pull_reg", 0.85))
-        -- (a full boiler with the regulator open also lets it back out: the safety valve would only waste that steam)
-        s.driving = brake_cmd <= 0.005 and reg_cmd > 0.05
+        -- XZX-44b: more pull needed = below the target speed AND the regulator near full (brake off)
+        s.need_pull = brake_cmd <= 0.005 and err > band and reg_cmd >= cfg("autopilot_pull_reg", 0.85)
 
         s.reg_cmd, s.brake_cmd = reg_cmd, brake_cmd
         if math.abs(reg_cmd - (s.reg_w or 0)) >= 0.01 or (reg_cmd == 0 and (s.reg_w or 0) > 0.005) then

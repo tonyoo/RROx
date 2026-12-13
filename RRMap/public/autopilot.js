@@ -148,7 +148,9 @@
     }
     var CUT_STATES = {
         "saving steam": "notching back to save steam", "at floor": "at the shortest cutoff", recovering: "notching back out",
-        holding: "", full: "", off: "hold off", "setter failed": "hold off (the reverser did not respond)"
+        holding: "", full: "", off: "hold off", "setter failed": "hold off (the reverser did not respond)",
+        // XZX-44b: 80% baseline
+        "holding 80%": "holding 80%", "setting 80%": "moving to 80%", "extra power": "extra power", "easing to 80%": "easing back to 80%"
     };
     // "Cutoff 62% · Boiler 128 psi (of 160) · notching back to save steam", or "" (no boiler / older RRWorld).
     // cutoff = the reverser position the autopilot holds (0..1 of full travel, either direction).
@@ -164,7 +166,7 @@
         return parts.join(" · ");
     }
     function steamLow(e) {
-        return !!(e && num(e.boiler_pct) != null && num(e.boiler_pct) < 80);
+        return !!(e && num(e.boiler_pct) != null && num(e.boiler_pct) < 85);
     }
     function buildHoldPressure(locoId, enabled) {
         if (!locoId) return { error: "no locomotive" };

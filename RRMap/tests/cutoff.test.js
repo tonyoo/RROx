@@ -31,6 +31,10 @@ test("steamText: cutoff %, boiler psi of max, state; empty without a boiler", ()
     assert.strictEqual(AP.steamText({ cutoff: 0.6, cutoff_state: "no boiler" }), "");
     assert.strictEqual(AP.steamText({ active: true, mode: "cruise" }), "", "older RRWorld: no fields, no line");
     assert.strictEqual(AP.steamText(null), "");
+    assert.strictEqual(AP.steamText({ cutoff: 0.8, boiler_psi: 150, boiler_max_psi: 160, cutoff_state: "holding 80%" }), "Cutoff 80% \u00b7 Boiler 150 psi (of 160) \u00b7 holding 80%");
+    assert.strictEqual(AP.steamText({ cutoff: 0.95, boiler_psi: 150, boiler_max_psi: 160, cutoff_state: "extra power" }), "Cutoff 95% \u00b7 Boiler 150 psi (of 160) \u00b7 extra power");
+    assert.match(AP.steamText({ cutoff: 0.9, boiler_psi: 150, boiler_max_psi: 160, cutoff_state: "easing to 80%" }), /easing back to 80%$/);
+    assert.strictEqual(AP.steamLow({ boiler_pct: 84 }), true);
     assert.strictEqual(AP.steamLow({ boiler_pct: 79 }), true);
     assert.strictEqual(AP.steamLow({ boiler_pct: 92 }), false);
     assert.strictEqual(AP.holdLabel(true), "Hold pressure (cutoff): ON");

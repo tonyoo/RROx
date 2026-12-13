@@ -49,7 +49,7 @@ def max_step(vals):
     return max((abs(vals[i] - vals[i - 1]) for i in range(1, len(vals))), default=0)
 
 # ---------------------------------------------------------------- 1. pressure drop -> notch back, floor, sign
-L, r = single()
+L, r = single(rev=1.0)
 ok, msg = cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 9})
 check("engage on a steam loco reports the hold and the boiler: " + str(msg), ok and "hold pressure on" in msg and "160 of 160 psi" in msg)
 r.run(400)
@@ -57,46 +57,94 @@ t = tl(r.trace)
 revs = [p["rev"] for p in t]
 st = r.ap.status()
 check("still engaged after 400 s (no false manual override from its own reverser writes)", st.active, str(st.reason))
-check("pressure fell below 80% at full cutoff", min(p["p"] for p in t) < 0.8 * 160, "min %.1f psi" % min(p["p"] for p in t))
-check("reverser notched back when the pressure fell", min(revs) < 0.7, "min %.2f" % min(revs))
+check("pressure fell under 85%", min(p["p"] for p in t) < 0.85 * 160, "min %.1f psi" % min(p["p"] for p in t))
+check("pressure held over 85% most of the time after the first dip", sum(1 for p in t if p["t"] > 100 and p["p"] >= 0.85 * 160 - 1.0) >= 0.9 * len([p for p in t if p["t"] > 100]))
+check("reverser notched back below 0.8 when the pressure fell (even with the driver at 1.0)", min(revs) < 0.7, "min %.2f" % min(revs))
 check("never below the 0.2 floor", min(revs) >= 0.2 - 1e-6 and r.st.min_abs_rev >= 0.2 - 1e-6, "min %.3f" % r.st.min_abs_rev)
 check("never changes sign / never neutral", all(v > 0.19 for v in revs))
-check("never above the driver's 0.80", max(revs) <= 0.8 + 1e-6, "max %.3f" % max(revs))
+check("never above 1.0", max(revs) <= 1.0 + 1e-6, "max %.3f" % max(revs))
 check("rate limited: one write of at most 0.025 per 200 ms tick (0.02 write step)", max_step(revs) <= 0.025, "max %.3f" % max_step(revs))
 sec = [revs[i] for i in range(0, len(revs), 5)]
 check("rate limited: at most 0.06 per second", max_step(sec) <= 0.06 + 1e-6, "max %.3f" % max_step(sec))
-low_t = next(p["t"] for p in t if p["p"] < 0.8 * 160)
-first_cut = next((p["t"] for p in t if p["rev"] < 0.79), None)
-check("notching starts within 2 s of the pressure going under 80%", first_cut is not None and first_cut - low_t <= 2.0, "low %.1f s, first notch %.1f s" % (low_t, first_cut or -1))
+low = [p for p in t if p["p"] < 0.85 * 160]
+low_t = low[0]["t"]
+first_cut = next((p["t"] for p in t if p["t"] >= low_t - 0.3 and p["rev"] < max(q["rev"] for q in t if abs(q["t"] - low_t) < 0.3) - 0.005), None)
+check("notching starts within 2 s of the pressure going under 85%", first_cut is not None and first_cut - low_t <= 2.0, "low %.1f s, first notch %.1f s" % (low_t, first_cut or -1))
 check("the pressure recovers above 90% later", any(p["p"] > 0.9 * 160 for p in t if p["t"] > low_t + 20))
 late = [p for p in t if p["t"] > 250]
-check("recovery: notched back out toward the driver's setting (>= 0.6) without passing it", max(p["rev"] for p in late) >= 0.6 and max(p["rev"] for p in late) <= 0.8 + 1e-6, "max late %.2f" % max(p["rev"] for p in late))
+check("recovery: back up toward the 0.80 baseline (>= 0.6) ", max(p["rev"] for p in late) >= 0.6, "max late %.2f" % max(p["rev"] for p in late))
 check("cruise still holds 9 +/- 0.6 m/s in the last 100 s", all(abs(p["v"] - 9) <= 0.6 for p in t if p["t"] > 300), "min %.2f max %.2f" % (min(p["v"] for p in t if p["t"] > 300), max(p["v"] for p in t if p["t"] > 300)))
 states = set(p["cstate"] for p in t)
-check("cutoff states seen: saving steam / holding / recovering / full", {"saving steam", "full"} <= states and ("recovering" in states or "holding" in states), str(sorted(states)))
+check("cutoff states seen: saving steam, and holding 80% / recovering", "saving steam" in states and ("holding 80%" in states or "recovering" in states), str(sorted(states)))
 check("regulator and brake are never both applied", not any(p["reg"] > 0.01 and p["brake"] > 0.01 for p in t))
-# hysteresis: count direction changes of the reverser (a hunting controller flips every few ticks)
 dirs = []
 for i in range(1, len(revs)):
     d = revs[i] - revs[i - 1]
     if abs(d) > 1e-4:
-        s = 1 if d > 0 else -1
-        if not dirs or dirs[-1] != s: dirs.append(s)
+        s_ = 1 if d > 0 else -1
+        if not dirs or dirs[-1] != s_: dirs.append(s_)
 check("no hunting: at most 6 notch-in / notch-out reversals in 400 s", len(dirs) <= 7, "%d direction runs" % len(dirs))
-# world.json fields
 om = r.ap.status_omap()
 kv = {om.kvs[i][1]: om.kvs[i][2] for i in range(1, len(om.kvs) + 1)}
 check("world.json autopilot: cutoff, cutoff_max, cutoff_min, boiler_psi, boiler_max_psi, boiler_pct, hold_pressure, cutoff_state",
       all(k in kv for k in ("cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct", "hold_pressure", "cutoff_state")), str(sorted(kv)))
-check("world.json values: max 160 psi, cap 0.8, floor 0.2, hold true", kv.get("boiler_max_psi") == 160 and kv.get("cutoff_max") == 0.8 and kv.get("cutoff_min") == 0.2 and kv.get("hold_pressure") is True, str(kv))
+check("world.json values: max 160 psi, floor 0.2, hold true, cutoff_max is the current upper limit (0.8 or 1.0)", kv.get("boiler_max_psi") == 160 and kv.get("cutoff_max") in (0.8, 1.0) and kv.get("cutoff_min") == 0.2 and kv.get("hold_pressure") is True, str(kv))
+
+# ---------------------------------------------------------------- 1b. baseline 80% from any driver setting, extra power only when needed
+STRONG = {"pmax": 160, "gen": 6.0, "use": 2.0}
+for rev in (1.0, 0.5, -1.0, -0.5):
+    sgn = 1 if rev > 0 else -1
+    pts = straight(30000, grade=0.005 if rev < 0 else -0.005)
+    L, r = single(rev=rev, boiler=STRONG, points=pts, start_cm=2900000 if rev < 0 else 0)
+    cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 12})
+    r.run(0.25)
+    first = r.st.rev
+    r.run(150)
+    t = tl(r.trace)
+    rv = [p["rev"] * sgn for p in t]
+    check("driver %.2f: sign kept, never neutral, within 0.2..1.0" % rev, all(0.2 - 1e-6 <= v <= 1.0 + 1e-6 for v in rv), "%.2f..%.2f" % (min(rv), max(rv)))
+    check("driver %.2f: first move is a small step, no jump (%.2f)" % (rev, first), abs(abs(first) - abs(rev)) <= 0.025)
+    if abs(rev) > 0.8:
+        check("driver %.2f: no extra pull needed at the start -> moves down toward 0.8 before anything else" % rev, abs(first) < abs(rev))
+    early = [v for p, v in zip(t, rv) if 15 <= p["t"] <= 80]
+    check("driver %.2f: accelerating below target with the regulator near full and healthy pressure -> extra power above 0.8" % rev,
+          max(early) > 0.9 and all(p["p"] > 0.9 * 160 for p in t if 15 <= p["t"] <= 80), "max %.2f" % max(early))
+    end = [v for p, v in zip(t, rv) if p["t"] > 115]
+    check("driver %.2f: at the target speed -> back at the 0.80 baseline" % rev, all(abs(v - 0.8) <= 0.025 for v in end), "%.2f..%.2f" % (min(end), max(end)))
+    check("driver %.2f: still engaged, at the 0.80 baseline" % rev, r.ap.status().active and abs(abs(r.st.rev) - 0.8) <= 0.025, "%s %.2f" % (r.ap.status().cutoff_state, r.st.rev))
+    check("driver %.2f: cutoff_max back to the 0.8 upper limit" % rev, r.ap.status().cutoff_max == 0.8, str(r.ap.status().cutoff_max))
+    dd = []
+    for i in range(1, len(rv)):
+        d = rv[i] - rv[i - 1]
+        if abs(d) > 1e-4:
+            s_ = 1 if d > 0 else -1
+            if not dd or dd[-1] != s_: dd.append(s_)
+    check("driver %.2f: no hunting (%d direction runs)" % (rev, len(dd)), len(dd) <= 7)
+# above 0.8 only while pull is needed: every sample over 0.82 has the regulator near full and speed under target
+L, r = single(rev=1.0, boiler=STRONG)
+cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 12})
+r.run(200)
+t = tl(r.trace)
+ups = [t[i] for i in range(1, len(t)) if t[i]["rev"] > 0.82 and t[i]["rev"] > t[i - 1]["rev"] + 1e-4]
+check("notching above 0.8 only with the regulator near full (>= 0.85) and under the target speed", len(ups) > 0 and all(p["reg"] >= 0.84 and p["v"] < 12 for p in ups), "%d samples, min reg %.2f" % (len(ups), min([p["reg"] for p in ups] or [0])))
+check("never above 1.0", max(p["rev"] for p in t) <= 1.0 + 1e-6)
+# pressure under 85% notches back below 0.8 even while pull is needed
+L, r = single(rev=1.0, boiler={"pmax": 160, "gen": 1.0, "use": 2.0})
+cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 12})
+r.run(300)
+t = tl(r.trace)
+both = [p for p in t if p["p"] < 0.85 * 160 and p["reg"] >= 0.85 and p["v"] < 11.75]
+check("pressure under 85% while pull is needed: reverser goes below 0.8", len(both) > 0 and min(p["rev"] for p in both) < 0.7, "min %.2f in %d samples" % (min([p["rev"] for p in both] or [9]), len(both)))
+check("pressure under 85% while pull is needed: never above 0.8 once the pressure is low", not any(p["rev"] > 0.8 + 1e-6 for p in t if p["p"] < 0.85 * 160 and p["t"] > both[0]["t"] + 5))
 
 # ---------------------------------------------------------------- 2. reverse direction: sign kept
 L, r = single(rev=-0.7, points=straight(30000, grade=0.005), start_cm=2900000)
 cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 9})
 r.run(300)
 revs = [p["rev"] for p in tl(r.trace)]
-check("driver in reverse (-0.70): notched back", max(revs) > -0.6, "least negative %.2f" % max(revs))
-check("driver in reverse: stays between -0.70 and -0.20 (never neutral, never forward)", min(revs) >= -0.7 - 1e-6 and max(revs) <= -0.2 + 1e-6, "%.2f..%.2f" % (min(revs), max(revs)))
+check("driver in reverse (-0.70): goes to the -0.80 baseline", any(abs(v + 0.8) < 0.01 for v in revs), "most negative %.2f" % min(revs))
+check("driver in reverse: notched back when the pressure fell", max(revs) > -0.75, "least negative %.2f" % max(revs))
+check("driver in reverse: stays between -1.0 and -0.20 (never neutral, never forward)", min(revs) >= -1.0 - 1e-6 and max(revs) <= -0.2 + 1e-6, "%.2f..%.2f" % (min(revs), max(revs)))
 check("driver in reverse: still engaged", r.ap.status().active, str(r.ap.status().reason))
 
 # ---------------------------------------------------------------- 3. a player move of the reverser disengages
@@ -142,7 +190,7 @@ check("hold_pressure off (live): no reverser call for 120 s, reverser unchanged"
 check("hold_pressure off (live): still engaged", r.ap.status().active and r.ap.status().cutoff_state == "off")
 ok, msg = cmd(L, r, {"action": "hold_pressure", "id": ID, "enabled": True})
 r.run(200)
-check("hold_pressure on again: resumes (writes again) and stays within 0.2..0.8", ok and (r.st.rev_calls or 0) > c0 and 0.2 - 1e-6 <= r.st.rev <= 0.8 + 1e-6, "rev %.2f" % r.st.rev)
+check("hold_pressure on again: resumes (writes again) and stays within 0.2..1.0", ok and (r.st.rev_calls or 0) > c0 and 0.2 - 1e-6 <= r.st.rev <= 1.0 + 1e-6, "rev %.2f" % r.st.rev)
 ok, msg = cmd(L, r, {"action": "hold_pressure", "id": "FFFF", "enabled": True})
 check("hold_pressure for a loco without autopilot: refused", not ok, str(msg))
 ok, msg = cmd(L, r, {"action": "hold_pressure", "id": ID, "enabled": "yes"})
@@ -196,11 +244,14 @@ check("auto-stop with a weak boiler: cutoff was managed (notched)", min(p["rev"]
 rv = r.st.rev
 r.run(10)
 check("auto-stop arrived: reverser not moved afterwards", r.st.rev == rv)
-# floor above the driver's setting: never written
-L, r = single(rev=0.15)
+# driver's setting under the floor: moved up to the baseline (direction kept), never below where it was
+L, r = single(rev=0.15, boiler=STRONG)
 cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 9})
 r.run(200)
-check("driver's reverser 0.15 (under the 0.2 floor): never written", (r.st.rev_calls or 0) == 0 and r.st.rev == 0.15, str(r.st.rev_calls))
+check("driver's reverser 0.15 (under the 0.2 floor): moved up toward 0.8, never below 0.15", r.st.rev >= 0.15 - 1e-6 and abs(r.st.rev - 0.8) < 0.01, "%.2f" % r.st.rev)
+L, r = single(rev=0.0)
+ok, msg = cmd(L, r, {"action": "engage", "id": ID, "mode": "cruise", "target_ms": 9})
+check("reverser in neutral at engage: still refused", not ok and "reverser" in msg, msg)
 # old config.lua: the new keys default in code
 L, r = single(config={k: None for k in ()})
 L.execute("")
@@ -211,7 +262,7 @@ L2.execute('_old = dofile("%sconfig.lua"); for k in pairs(_old) do if k:find("cu
 mk = L2.eval('dofile("%s/autopilot_sim.lua")' % HERE)
 # run with the keys stripped: sim loads config.lua itself, so strip via sc.config overrides isn't possible; check code defaults instead
 src = open(SCRIPTS + "autopilot.lua").read()
-check("code defaults for every new key", all(('cfg("%s", %s)' % (k, v)) in src for k, v in (("autopilot_hold_pressure", "true"), ("autopilot_cutoff_min", "0.2"), ("autopilot_pressure_low", "0.80"), ("autopilot_pressure_ok", "0.90"), ("autopilot_cutoff_down_per_s", "0.05"), ("autopilot_cutoff_up_per_s", "0.03"))))
+check("code defaults for every new key", all(('cfg("%s", %s)' % (k, v)) in src for k, v in (("autopilot_hold_pressure", "true"), ("autopilot_cutoff_min", "0.2"), ("autopilot_pressure_low", "0.85"), ("autopilot_cutoff_cruise", "0.8"), ("autopilot_cutoff_max", "1.0"), ("autopilot_pressure_ok", "0.90"), ("autopilot_cutoff_down_per_s", "0.05"), ("autopilot_cutoff_up_per_s", "0.03"))))
 
 # ---------------------------------------------------------------- 7. MU: helper inverted, worst boiler counts
 def mu_train(lead_boiler, helper_boiler, n=10):
@@ -231,7 +282,7 @@ t = tl(r.trace)
 check("MU: still engaged (no false override on lead or helper)", r.ap.status().active, str(r.ap.status().reason))
 check("MU: the helper's boiler (the worst) drove the notching (lead boiler stayed healthy)", min(p["rev1"] for p in t) < 0.7 and min(lead.p for _ in [0]) > 0.0, "min lead rev %.2f" % min(p["rev1"] for p in t))
 check("MU: helper reverser = -lead reverser every tick (inverted facing)", all(abs(p["rev2"] + p["rev1"]) < 0.025 for p in t), "worst %.3f" % max(abs(p["rev2"] + p["rev1"]) for p in t))
-check("MU: lead stays 0.2..0.8 forward, helper -0.8..-0.2", all(0.2 - 1e-6 <= p["rev1"] <= 0.8 + 1e-6 and -0.8 - 1e-6 <= p["rev2"] <= -0.2 + 1e-6 for p in t))
+check("MU: lead stays 0.2..1.0 forward, helper -1.0..-0.2", all(0.2 - 1e-6 <= p["rev1"] <= 1.0 + 1e-6 and -1.0 - 1e-6 <= p["rev2"] <= -0.2 + 1e-6 for p in t))
 check("MU: while low, the status boiler is the helper's (130 psi max) and the lead's own boiler is fuller",
       len(seen) > 0 and all(m == 130 and lp > hp for m, lp, hp in seen), "%d samples %s" % (len(seen), seen[:1]))
 r.run(1)
@@ -254,11 +305,11 @@ def watch(tt):
         mins[k] = min(mins[k], abs(r.car(k, 1).rev))
 r.run(300, watch)
 check("multi: train A (weak boiler) notched back", mins[1] < 0.7, "%.2f" % mins[1])
-check("multi: train B (strong boiler) never touched", mins[2] == 0.8, "%.2f" % mins[2])
+check("multi: train B (strong boiler, starts at 0.8) never goes under 0.8", mins[2] >= 0.8 - 1e-6, "%.2f" % mins[2])
 check("multi: train C (no boiler) never touched", mins[3] == 0.6, "%.2f" % mins[3])
 check("multi: all three still engaged", all(r.ap.status(r.id(k, 1)).active for k in (1, 2, 3)))
 sts = {k: r.ap.status(r.id(k, 1)) for k in (1, 2, 3)}
-check("multi: per-train status (A saving/holding, B full, C no boiler)", sts[1].cutoff_state in ("saving steam", "holding", "recovering", "at floor", "full") and sts[2].cutoff_state == "full" and sts[3].cutoff_state == "no boiler",
+check("multi: per-train status (A saving/holding, B at 80% / extra power, C no boiler)", sts[1].cutoff_state in ("saving steam", "holding", "recovering", "at floor", "full") and sts[2].cutoff_state in ("holding 80%", "extra power", "holding") and sts[3].cutoff_state == "no boiler",
       "%s %s %s" % (sts[1].cutoff_state, sts[2].cutoff_state, sts[3].cutoff_state))
 r.car(1, 1).rev = r.car(1, 1).rev + 0.3 if r.car(1, 1).rev < 0.5 else r.car(1, 1).rev - 0.3
 r.run(0.6)
