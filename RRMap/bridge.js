@@ -26,12 +26,22 @@ function autopilotArgs(args, hexId) {
         if (args.id != null && args.id !== "") out.id = hexId(args.id);
         return out;
     }
+    // XZX-44: switch the cutoff pressure hold on / off for one running train
+    if (action === "hold_pressure") {
+        if (typeof args.enabled !== "boolean") throw new Error("bad autopilot enabled");
+        return { action: "hold_pressure", id: hexId(args.id), enabled: args.enabled };
+    }
     if (action !== "engage") throw new Error("bad autopilot action");
     const mode = String(args.mode || "");
     if (mode !== "cruise" && mode !== "auto_stop") throw new Error("bad autopilot mode");
     const target = Number(args.target_ms);
     if (!Number.isFinite(target) || target < 0.5 || target > AP_MAX_MS) throw new Error("bad target speed");
     const out = { action: "engage", id: hexId(args.id), mode: mode, target_ms: Math.round(target * 100) / 100 };
+    // XZX-44: optional cutoff pressure hold for this run (RRWorld default: config.autopilot_hold_pressure)
+    if (args.hold_pressure != null) {
+        if (typeof args.hold_pressure !== "boolean") throw new Error("bad hold_pressure");
+        out.hold_pressure = args.hold_pressure;
+    }
     if (mode === "auto_stop") {
         const pts = args.points;
         if (!Array.isArray(pts) || pts.length < 2 || pts.length > AP_MAX_POINTS) throw new Error("bad route points (2.." + AP_MAX_POINTS + ")");

@@ -8,6 +8,7 @@
     "use strict";
     var A = window.RailAutopilot;
     var KEY = "raillink.autopilot.mph";
+    var KEY_HOLD = "raillink.autopilot.holdPressure";   // XZX-44: "off" = engage with the cutoff hold off
 
     function el(tag, cls, text) {
         var n = document.createElement(tag);
@@ -45,6 +46,18 @@
             try { localStorage.setItem(KEY, String(v)); } catch (e) { /* private mode */ }
         }
         function world() { return host.getWorld() || null; }
+        // XZX-44: the cutoff pressure hold preference for the next engage (on unless switched off)
+        function storedHold() {
+            var v = window.localStorage ? localStorage.getItem(KEY_HOLD) : null;
+            return v !== "off";
+        }
+        function storeHold(on) {
+            try { localStorage.setItem(KEY_HOLD, on ? "on" : "off"); } catch (e) { /* private mode */ }
+        }
+        function frameIsSteam(id) {
+            var f = host.frameById ? host.frameById(id) : null;
+            return A.isSteam(f);
+        }
         function nowSec() {
             var w = host.getWorld();
             return w && w.t ? Number(w.t) : Math.floor(Date.now() / 1000);
@@ -63,7 +76,12 @@
             var b = el("div", "ap-badge off", "");
             b.setAttribute("role", "status");
             parent.appendChild(b);
-            var entry = { node: b, id: id, dis: null, why: "" };
+            var entry = { node: b, id: id, dis: null, why: "", steam: null, hold: null, holdPending: null };
+            // XZX-44: "Cutoff NN% · Boiler NN psi (of MM)" under the badge while this train's autopilot reports it
+            var sl = el("div", "ap-steam", "");
+            sl.hidden = true;
+            parent.appendChild(sl);
+            entry.steam = sl;
             badges.push(entry);
             paint(entry);
             return entry;
@@ -77,6 +95,61 @@
             if (node.textContent !== text) node.textContent = text;
             var cls = "ap-badge " + st.cls;
             if (node.className !== cls) node.className = cls;
+            // XZX-44: steam line and the hold switch
+            var e = st.entry || null;
+            var stxt = e ? A.steamText(e) : "";
+            if (entry.steam) {
+                if (entry.steam.textContent !== stxt) entry.steam.textContent = stxt;
+                entry.steam.hidden = !stxt;
+                var scls = "ap-steam" + (A.steamLow(e) ? " low" : "");
+                if (entry.steam.className !== scls) entry.steam.className = scls;
+            }
+            if (entry.hold) {
+                var on = holdState(entry, st);
+                var lbl = A.holdLabel(on);
+                if (entry.hold.textContent !== lbl) entry.hold.textContent = lbl;
+                var hcls = "ap-toggle " + (on ? "on" : "off");
+                if (entry.hold.className !== hcls) entry.hold.className = hcls;
+                entry.hold.disabled = !!entry.why;
+                entry.hold.setAttribute("aria-pressed", on ? "true" : "false");
+            }
+        }
+        // ON/OFF shown on the switch: the running train's own setting, else the preference for the next engage.
+        function holdState(entry, st) {
+            var e = st && st.active ? st.entry : null;
+            if (e && typeof e.hold_pressure === "boolean") {
+                if (entry.holdPending !== null && (e.hold_pressure === entry.holdPending || Date.now() > entry.holdUntil)) entry.holdPending = null;
+                return entry.holdPending !== null ? entry.holdPending : e.hold_pressure;
+            }
+            entry.holdPending = null;
+            return storedHold();
+        }
+        function toggleHold(entry) {
+            if (entry.why) { host.setHint(entry.why); return; }
+            var st = A.statusForWorld(world(), entry.id, nowSec());
+            var want = !holdState(entry, st);
+            storeHold(want);
+            var e = st.active ? st.entry : null;
+            if (e && typeof e.hold_pressure === "boolean" && e.cutoff_state !== "no boiler") {
+                var built = A.buildHoldPressure(e.id, want);
+                if (built.error) { host.setHint("Hold pressure: " + built.error); return; }
+                entry.holdPending = want;
+                entry.holdUntil = Date.now() + 6000;
+                send(built.args, "Hold pressure " + (want ? "on" : "off"));
+            } else {
+                host.setHint("Hold pressure (cutoff) " + (want ? "on" : "off") + " for the next cruise / auto-stop on a steam loco.");
+            }
+            paint(entry);
+        }
+        // The switch under the buttons (local page and full links only, steam locos only).
+        function holdSwitch(parent, entry) {
+            var row = el("div", "actions ap-hold");
+            var b = button(row, A.holdLabel(storedHold()), function () { toggleHold(entry); },
+                { cls: "ap-toggle", title: "While cruise or auto-stop drives, shorten the reverser (cutoff) when the boiler pressure falls under 80% and let it back out when the pressure recovers. Never changes direction or goes through neutral; moving the reverser yourself still takes over." });
+            entry.hold = b;
+            parent.appendChild(row);
+            paint(entry);
+            return b;
         }
         function refresh() {
             badges = badges.filter(function (b) { return document.body.contains(b.node); });
@@ -180,7 +253,7 @@
             button(acts, "Engage cruise", function () {
                 var mph = Math.max(2, Math.min(45, Number(input.value) || storedMph()));
                 storeMph(mph);
-                var b = A.buildCruise(item.id, A.mphToMs(mph));
+                var b = A.buildCruise(item.id, A.mphToMs(mph), A.isSteam(item) ? storedHold() : undefined);
                 if (b.error) { host.setHint("Cruise: " + b.error); return; }
                 send(b.args, "Cruise " + mph + " mph");
             }, { cls: "primary", disabled: !!why || !item.loco,
@@ -189,6 +262,7 @@
                 { disabled: !!why || !st.active, title: why || "Closes the regulator and hands control back" });
             entry.why = why;
             box.appendChild(acts);
+            if (A.isSteam(item)) holdSwitch(box, entry);
             if (why) box.appendChild(el("p", "note small", why));
         }
 
@@ -202,7 +276,7 @@
             var cars = ti && ti.consist ? ti.consist.cars.slice() : [];
             if (route.flip) cars.reverse();
             var loco = A.pickLoco(cars, ti && ti.consist ? ti.consist.lead : null);
-            badge(box, loco ? loco.id : null);
+            var rentry = badge(box, loco ? loco.id : null);
             multiBar(box);
             panel.appendChild(box);
             var warn = A.misalignedWarning(route.plan);
@@ -215,7 +289,8 @@
             var blocked = why || warn || (!loco ? "No locomotive in this train." : "") ||
                 (route.result.reversed ? "The route starts by backing up; use Flip direction." : "");
             var b1 = button(acts, "Auto-stop at destination (" + mph + " mph)", function () {
-                var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph()) });
+                var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph()),
+                    holdPressure: A.isSteam(loco) ? storedHold() : undefined });
                 if (built.error) { host.setHint("Auto-stop: " + built.error); return; }
                 send(built.args, "Auto-stop (" + A.fmtFeet(built.stopCm) + ")");
             }, { cls: "primary", disabled: !!blocked,
@@ -223,6 +298,7 @@
             b1.id = "route-autostop";
             if (st.active) button(acts, "Disengage", function () { disengage(loco.id); });
             box.appendChild(acts);
+            if (loco && A.isSteam(loco)) { rentry.why = why; holdSwitch(box, rentry); }
             if (blocked && !warn) box.appendChild(el("p", "route-note", blocked));
             box.appendChild(el("p", "route-note", "Top speed is the cruise target from the loco panel. Line the switches, set the reverser, then engage."));
         }

@@ -14,7 +14,7 @@
 --
 -- Controls: the same host-side setters engine_control uses (commands.lua CONTROL_METHODS): regulator
 -- ControlsSetRegulatorValue / SetRegulatorValue, brake ControlsSetBrakeValue / SetBrakeValue, tried in that order
--- with a readback, and the one that sticks is kept for the session. The lead's reverser is NEVER written: cruise runs
+-- with a readback, and the one that sticks is kept for the session. The lead's reverser is NEVER written (XZX-44: except by the cutoff hold below): cruise runs
 -- in the direction the reverser is already set to, and moving the reverser counts as a manual override. (XZX-37:
 -- only the helpers' reversers are set, once at engage, to lead x facing, with ControlsSetReverserValue /
 -- SetReverserValue.)
@@ -22,6 +22,19 @@
 -- Manual override: the regulator, brake and reverser are read every tick and compared with what the autopilot last
 -- wrote (the readback right after its own write). A difference of more than autopilot_override_eps means a player
 -- moved a lever, and the autopilot lets go at once without touching anything ("manual override").
+--
+-- XZX-44: hold boiler pressure with the cutoff. While cruise or auto-stop drives a steam loco (one with a MyBoiler
+-- that has a MaxBoilerPressure), the autopilot may shorten the reverser (cutoff) when the boiler pressure of the
+-- worst loco in the train falls below autopilot_pressure_low x MaxBoilerPressure, in steps of at most
+-- autopilot_cutoff_down_per_s, and lets it back out (autopilot_cutoff_up_per_s) once the pressure is above
+-- autopilot_pressure_ok and the train needs more pull (below the target, or the regulator at 0.85+), or the boiler is
+-- full (autopilot_pressure_full) with the regulator open. Notching stops while the pressure is already rising. It only ever changes the size of the reverser in the direction
+-- the driver set: never the sign, never below autopilot_cutoff_min (and never below 0.1, so never neutral), never
+-- above the driver's setting at engage. Its own reverser writes are remembered (rev_w) so they are not a manual
+-- override; a player move of more than 0.1 still is. Helpers (MU) get the same size x their relative facing.
+-- On a stop of any kind the reverser stays where it is. Off with autopilot_hold_pressure = false, per engage
+-- (hold_pressure) or live from the map (action "hold_pressure"). Reads: CurrentBoilerPressure once per tick per
+-- driven steam loco (MaxBoilerPressure once at engage); nothing for a loco without a boiler.
 --
 -- Units: speeds in m/s (VelocityMetersPerSecond), distances in game cm. The map converts to mph and feet.
 local FRAME_CLASSES = { "Framecar", "AFramecar" }
@@ -37,6 +50,7 @@ return function(config, util, ipc, export, mu)
     local lasts = {}       -- status of recently ended sessions (oldest first, one per lead, at most LAST_MAX)
     local LAST_MAX = 8
     local function key(id) return id ~= nil and tostring(id):upper() or "" end
+    local boiler_of, read_boiler   -- XZX-44 (defined with the cutoff code below)
 
     local function cfg(name, default)
         local v = config[name]
@@ -183,6 +197,14 @@ return function(config, util, ipc, export, mu)
             decel = s.decel and math.floor(s.decel * 1000 + 0.5) / 1000 or nil,
             since = s.since, ended = s.ended,
             loco_count = 1 + #(s.helpers or {}), helpers = s.helpers_status or {},
+            -- XZX-44
+            hold_pressure = s.hold == true, cutoff_state = s.cut_state,
+            cutoff = s.rev_w and math.floor(math.abs(s.rev_w) * 100 + 0.5) / 100 or nil,
+            cutoff_max = s.steam and s.cut_set and math.floor(s.cut_set * 100 + 0.5) / 100 or nil,
+            cutoff_min = s.steam and s.cut_floor and math.floor(s.cut_floor * 100 + 0.5) / 100 or nil,
+            boiler_psi = s.psi and math.floor(s.psi * 10 + 0.5) / 10 or nil,
+            boiler_max_psi = s.psi_max and math.floor(s.psi_max * 10 + 0.5) / 10 or nil,
+            boiler_pct = s.pfrac and math.floor(s.pfrac * 100 + 0.5) or nil,
         }
     end
     -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
@@ -265,7 +287,8 @@ return function(config, util, ipc, export, mu)
         return { active = false }
     end
     local STATUS_KEYS = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
-        "regulator", "brake", "decel", "since", "ended", "loco_count" }
+        "regulator", "brake", "decel", "since", "ended", "loco_count",
+        "hold_pressure", "cutoff_state", "cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct" }
     local function omap_of(st)
         local kv = {}
         for _, k in ipairs(STATUS_KEYS) do
@@ -346,6 +369,93 @@ return function(config, util, ipc, export, mu)
         pcall(ipc.ack, export.boot_id(), 0, "autopilot", ok ~= false, msg .. " loco " .. tostring(s.id))
     end
 
+    -- XZX-44: ---- boiler pressure and cutoff ------------------------------------------------------------
+    -- A steam loco's boiler: Framecar.MyBoiler (ABoiler) with MaxBoilerPressure > 0 (psi; the game's wiki lists the
+    -- same numbers in psi). bHasUnlimitedSteam (never drops) counts as no boiler to manage. Read once at engage.
+    function boiler_of(car)
+        local b = util.child(car, "MyBoiler")
+        if not b then return nil, nil end
+        local pmax = util.read_number(b, "MaxBoilerPressure")
+        if not pmax or pmax <= 0 then return nil, nil end
+        if util.read_bool_opt(b, "bHasUnlimitedSteam") == true then return nil, nil end
+        return b, pmax
+    end
+    -- The lowest boiler (as a share of its own max) in the train: s.pfrac, s.psi, s.psi_max. One read per steam loco.
+    function read_boiler(s)
+        local wf, wp, wm = nil, nil, nil
+        local function one(L)
+            if not L.boiler then return end
+            local p = util.read_number(L.boiler, "CurrentBoilerPressure")
+            if p == nil then return end
+            local f = p / L.pmax
+            if wf == nil or f < wf then wf, wp, wm = f, p, L.pmax end
+        end
+        one(s)
+        for _, h in ipairs(s.helpers or {}) do one(h) end
+        s.pfrac, s.psi, s.psi_max = wf, wp, wm
+        return wf
+    end
+    -- Sets the reverser size mag (sign = the driver's) on the lead and x facing on every helper; remembers each
+    -- readback as rev_w so the override check does not see it. A setter that does not stick turns the hold off
+    -- for this run (the autopilot goes on driving with the reverser where it is).
+    local function write_cutoff(s, mag)
+        local ok, got = set_control(s, "rev", s.dir * mag)
+        local now = read_rev(s)
+        if now ~= nil then s.rev_w = now elseif ok then s.rev_w = got end
+        local bad = not ok
+        for _, h in ipairs(s.helpers or {}) do
+            local okh, goth = set_control(h, "rev", s.dir * mag * h.rel)
+            local nh = read_rev(h)
+            if nh ~= nil then h.rev_w = nh elseif okh then h.rev_w = goth end
+            if not okh then bad = true end
+        end
+        if bad then
+            s.cut_dead = true
+            s.cut_state = "setter failed"
+            util.log("autopilot: reverser setter did not stick, hold pressure off for this run loco " .. tostring(s.id))
+        end
+        return not bad
+    end
+    -- One cutoff step (every tick while engaged). s.need_pull is from the previous tick's control step.
+    local function manage_cutoff(s, dt)
+        if not s.steam then return end
+        local frac = read_boiler(s)
+        if not s.hold or s.cut_dead or frac == nil then
+            if not s.hold then s.cut_state = "off" end
+            return
+        end
+        local low = cfg("autopilot_pressure_low", 0.80)
+        local okp = math.max(low + 0.02, cfg("autopilot_pressure_ok", 0.90))
+        local floor, cap = s.cut_floor, s.cut_set
+        local cut = clamp(s.cut or cap, floor, cap)
+        -- pressure trend (share of max per second, smoothed): notching stops once the pressure is climbing again,
+        -- so the cutoff settles where the boiler keeps up instead of running down to the floor
+        if s.pfrac_prev and dt > 0 then
+            local tr = (frac - s.pfrac_prev) / dt
+            s.ptrend = s.ptrend and (0.7 * s.ptrend + 0.3 * tr) or tr
+        end
+        s.pfrac_prev = frac
+        local trend = s.ptrend or 0
+        if frac < low then
+            if trend < cfg("autopilot_pressure_rise", 0.001) then
+                cut = math.max(floor, cut - cfg("autopilot_cutoff_down_per_s", 0.05) * dt)
+            end
+            s.cut_state = cut <= floor + 1e-6 and "at floor" or "saving steam"
+        elseif frac >= okp and trend > -0.002 and (s.need_pull or (s.driving and frac >= cfg("autopilot_pressure_full", 0.97))) then
+            cut = math.min(cap, cut + cfg("autopilot_cutoff_up_per_s", 0.03) * dt)
+            s.cut_state = cut >= cap - 1e-6 and "full" or "recovering"
+        else
+            s.cut_state = cut >= cap - 0.005 and "full" or "holding"
+        end
+        s.cut = cut
+        local written = math.abs(s.rev_w or (s.dir * cap))
+        local step_min = cfg("autopilot_cutoff_write_step", 0.02)
+        local d = math.abs(cut - written)
+        if d >= step_min or (d > 0.005 and (cut <= floor + 1e-6 or cut >= cap - 1e-6)) then
+            write_cutoff(s, cut)
+        end
+    end
+
     -- ---- engage / disengage (from the autopilot command, host checked by commands.run) ----------------
     local function find_car(id)
         local want = tostring(id or ""):upper()
@@ -386,6 +496,24 @@ return function(config, util, ipc, export, mu)
             stop(s, "disengaged from the map", "coast", "disengaged", true)
             return true, "disengaged, regulator closed (loco " .. tostring(s.id) .. ")"
         end
+        -- XZX-44: switch the cutoff pressure hold on / off for one running train (the reverser is not moved)
+        if action == "hold_pressure" then
+            if type(args.enabled) ~= "boolean" then return false, "enabled must be true or false" end
+            local s = args.id ~= nil and tostring(args.id) ~= "" and session_for(args.id) or nil
+            if not s then return false, "no autopilot on that loco's train" end
+            s.hold = args.enabled
+            if not s.steam then
+                s.cut_state = "no boiler"
+                return true, string.format("hold pressure %s (no boiler on this train, nothing to do) loco %s", s.hold and "on" or "off", tostring(s.id))
+            end
+            s.cut_state = s.hold and (s.cut_dead and "setter failed" or "holding") or "off"
+            -- resume from where the reverser is now; the cap stays the driver's setting at engage
+            s.cut = math.abs(s.rev_w or s.rev0)
+            local msg = string.format("hold pressure %s, reverser stays at %.2f (driver's setting %.2f) loco %s",
+                s.hold and "on" or "off", s.rev_w or s.rev0, s.dir * s.cut_set, tostring(s.id))
+            util.log("autopilot: " .. msg)
+            return true, msg
+        end
         if action ~= "engage" then return false, "bad action" end
         local mode = tostring(args.mode or "cruise")
         if mode ~= "cruise" and mode ~= "auto_stop" then return false, "bad mode" end
@@ -414,6 +542,15 @@ return function(config, util, ipc, export, mu)
             return false, "put the reverser in gear (the direction to drive) first; the autopilot never moves it"
         end
         s.reg_cmd, s.brake_cmd = s.reg_w, s.brake_w
+        -- XZX-44: cutoff pressure hold. The driver's reverser at engage is the cap; its sign never changes.
+        s.rev_w = s.rev0
+        s.dir = s.rev0 >= 0 and 1 or -1
+        s.cut_set = math.abs(s.rev0)
+        s.cut = s.cut_set
+        s.cut_floor = math.min(s.cut_set, math.max(cfg("autopilot_cutoff_min", 0.2), 0.1))
+        if args.hold_pressure ~= nil then s.hold = args.hold_pressure == true
+        else s.hold = cfg("autopilot_hold_pressure", true) == true end
+        s.boiler, s.pmax = boiler_of(car)
         s.pitch0, s.roll0 = tilt(car)
         if mode == "auto_stop" then
             local r, why = make_route(args.points)
@@ -453,6 +590,8 @@ return function(config, util, ipc, export, mu)
                     rv = got
                 end
                 hr.rev0 = rv
+                hr.rev_w = rv
+                hr.boiler, hr.pmax = boiler_of(h.car)
                 local okr, gr = set_control(hr, "reg", s.reg_w)
                 local okb, gb = set_control(hr, "brake", s.brake_w)
                 if not okr or not okb then return false, "could not set the levers on helper loco " .. label .. " (MU)" end
@@ -461,6 +600,14 @@ return function(config, util, ipc, export, mu)
             end
         end
         helpers_status(s)
+        s.steam = s.boiler ~= nil
+        for _, h in ipairs(s.helpers) do if h.boiler then s.steam = true end end
+        if s.steam then
+            read_boiler(s)
+            s.cut_state = s.hold and "full" or "off"
+        else
+            s.cut_state = "no boiler"
+        end
         -- XZX-39: this train's old session (same lead, a helper of it, or the same consist) is replaced; the other
         -- trains' sessions are not touched. The old one closes its regulator only on locos the new one does not drive.
         local olds, seen = {}, {}
@@ -480,6 +627,10 @@ return function(config, util, ipc, export, mu)
         local msg = string.format("%s engaged: target %.1f m/s, regulator %.2f, brake %.2f, reverser %.2f", mode, target,
             s.reg_w, s.brake_w, s.rev0)
         if s.route then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
+        if s.steam then
+            msg = msg .. string.format(", hold pressure %s", s.hold and "on" or "off")
+            if s.psi then msg = msg .. string.format(" (boiler %.0f of %.0f psi)", s.psi, s.psi_max or 0) end
+        end
         if #s.helpers > 0 then
             local parts = {}
             for _, h in ipairs(s.helpers) do parts[#parts + 1] = h.label .. (h.rel < 0 and " reversed" or "") .. string.format(" rev %.2f", h.rev0) end
@@ -525,7 +676,7 @@ return function(config, util, ipc, export, mu)
             local reg, brake, rev = read_reg(h), read_brake(h), read_rev(h)
             if reg and h.reg_w and math.abs(reg - h.reg_w) > eps then stop(s, "manual override (regulator on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
             if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then stop(s, "manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
-            if rev and h.rev0 and math.abs(rev - h.rev0) > 0.1 then stop(s, "manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if rev and h.rev_w and math.abs(rev - h.rev_w) > 0.1 then stop(s, "manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
             if util.read_bool_opt(h.car, "bWheelSlip") == true then slip = true end
         end
         return slip
@@ -556,7 +707,7 @@ return function(config, util, ipc, export, mu)
         local eps = cfg("autopilot_override_eps", 0.06)
         if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop(s, "manual override (regulator)", "none", "disengaged"); return end
         if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop(s, "manual override (brake)", "none", "disengaged"); return end
-        if rev and s.rev0 and math.abs(rev - s.rev0) > 0.1 then stop(s, "manual override (reverser)", "none", "disengaged"); return end
+        if rev and s.rev_w and math.abs(rev - s.rev_w) > 0.1 then stop(s, "manual override (reverser)", "none", "disengaged"); return end
         local helper_slip = check_helpers(s, eps)
         if helper_slip == nil then return end
         s.helper_slip = helper_slip
@@ -575,6 +726,9 @@ return function(config, util, ipc, export, mu)
             stop(s, string.format("derailed? the loco is tilted (pitch %.0f, roll %.0f degrees)", pitch or 0, roll or 0), "safe", "disengaged", false)
             return
         end
+
+        -- XZX-44: cutoff pressure hold (uses the previous tick's need for pull)
+        manage_cutoff(s, dt)
 
         -- route progress (auto-stop)
         if s.route then
@@ -608,6 +762,7 @@ return function(config, util, ipc, export, mu)
                 s.stopping = true
             end
             if s.stopping then
+                s.need_pull, s.driving = false, false
                 s.phase = "braking"
                 if s.reg_w and s.reg_w > 0.005 then
                     local ok, why = write_all(s, "reg", 0)
@@ -725,7 +880,15 @@ return function(config, util, ipc, export, mu)
 
         -- stuck: wide open and not moving for autopilot_stuck_s
         if reg_cmd >= 0.9 and v < 0.1 then s.stuck_t = s.stuck_t + dt else s.stuck_t = 0 end
-        if s.stuck_t >= cfg("autopilot_stuck_s", 20) then stop(s, "not moving with the regulator open", "safe", "disengaged", false); return end
+        if s.stuck_t >= cfg("autopilot_stuck_s", 20) then
+            local why = "not moving with the regulator open"
+            if s.pfrac and s.pfrac < cfg("autopilot_pressure_low", 0.80) then why = why .. string.format(" (boiler pressure low: %.0f of %.0f psi)", s.psi or 0, s.psi_max or 0) end
+            stop(s, why, "safe", "disengaged", false); return
+        end
+        -- XZX-44: more pull wanted (below the target, or the regulator near full) lets the cutoff back out next tick
+        s.need_pull = brake_cmd <= 0.005 and (err > band or reg_cmd >= cfg("autopilot_pull_reg", 0.85))
+        -- (a full boiler with the regulator open also lets it back out: the safety valve would only waste that steam)
+        s.driving = brake_cmd <= 0.005 and reg_cmd > 0.05
 
         s.reg_cmd, s.brake_cmd = reg_cmd, brake_cmd
         if math.abs(reg_cmd - (s.reg_w or 0)) >= 0.01 or (reg_cmd == 0 and (s.reg_w or 0) > 0.005) then

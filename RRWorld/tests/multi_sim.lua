@@ -40,6 +40,18 @@ return function(scripts_dir, sc)
                 props.MyBrake = part(st, { name = "BrakeValue", key = "brake" })
                 props.MyReverser = part(st, { name = "ForwardValue", key = "rev" })
             end
+            -- XZX-44: optional boiler per loco (spec.boiler = {pmax, p0, gen, use}), same model as autopilot_sim.lua
+            if st.loco and spec.boiler then
+                st.bspec = spec.boiler
+                st.pmax = spec.boiler.pmax or 160
+                st.p = spec.boiler.p0 or st.pmax
+                local bo = { IsValid = function() return not st.dead end,
+                    GetFullName = function() return "BP_Boiler_C /Game/Maps/Mainland.Mainland:PersistentLevel.BP_Boiler_C_" .. tostring(st.addr) end }
+                props.MyBoiler = setmetatable(bo, { __index = function(_, k)
+                    if k == "CurrentBoilerPressure" then return st.p end
+                    if k == "MaxBoilerPressure" then return st.pmax end
+                end })
+            end
             local function w(key, v, lo) st[key] = math.max(lo, math.min(1, v)); st.writes = st.writes + 1 end
             local methods = {
                 IsValid = function() return not st.dead end,
@@ -108,6 +120,11 @@ return function(scripts_dir, sc)
                 local orient = l.flip and -1 or 1
                 local dirn = (l.rev >= 0 and 1 or -1) * orient
                 local f = l.reg * math.min(T.F_max, T.P_max / math.max(math.abs(T.v), 1)) * math.min(1, math.abs(l.rev) / 0.5)
+                if l.pmax then
+                    local b = l.bspec
+                    l.p = math.max(0, math.min(l.pmax, l.p + ((b.gen or 1.5) - (b.use or 2) * l.reg * math.abs(l.rev) * (0.4 + math.abs(T.v) / 8)) * dt))
+                    f = f * l.p / l.pmax
+                end
                 F = F + f * dirn
                 bsum = bsum + l.brake; nl = nl + 1
             end

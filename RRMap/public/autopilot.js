@@ -127,15 +127,51 @@
         };
         if (trainKg > 0) args.train_mass_kg = Math.round(trainKg);
         if (locoKg > 0) args.loco_mass_kg = Math.round(locoKg);
+        if (typeof o.holdPressure === "boolean") args.hold_pressure = o.holdPressure;   // XZX-44
         return { args: args, chainCm: chainLen, stopCm: stop, simplifyCm: fit.tol, bytes: JSON.stringify(args).length };
     }
 
-    function buildCruise(locoId, targetMs) {
+    function buildCruise(locoId, targetMs, holdPressure) {
         var t = num(targetMs);
         if (!locoId) return { error: "no locomotive" };
         if (t == null || t < 0.5) return { error: "set a target speed first" };
-        return { args: { action: "engage", id: String(locoId), mode: "cruise", target_ms: Math.round(t * 100) / 100 } };
+        var args = { action: "engage", id: String(locoId), mode: "cruise", target_ms: Math.round(t * 100) / 100 };
+        if (typeof holdPressure === "boolean") args.hold_pressure = holdPressure;   // XZX-44
+        return { args: args };
     }
+
+    // ---- XZX-44: boiler pressure and cutoff ----
+    // A steam loco frame (world.json frames[]): it has a boiler with a max pressure (psi).
+    function isSteam(frame) {
+        var b = frame && frame.boiler;
+        return !!(b && num(b.pressure_max) != null && num(b.pressure_max) > 0);
+    }
+    var CUT_STATES = {
+        "saving steam": "notching back to save steam", "at floor": "at the shortest cutoff", recovering: "notching back out",
+        holding: "", full: "", off: "hold off", "setter failed": "hold off (the reverser did not respond)"
+    };
+    // "Cutoff 62% · Boiler 128 psi (of 160) · notching back to save steam", or "" (no boiler / older RRWorld).
+    // cutoff = the reverser position the autopilot holds (0..1 of full travel, either direction).
+    function steamText(e) {
+        if (!e || e.cutoff_state === "no boiler" || (e.cutoff == null && e.boiler_psi == null)) return "";
+        var parts = [];
+        if (num(e.cutoff) != null) parts.push("Cutoff " + Math.round(num(e.cutoff) * 100) + "%");
+        if (num(e.boiler_psi) != null) {
+            parts.push("Boiler " + Math.round(num(e.boiler_psi)) + " psi" + (num(e.boiler_max_psi) != null ? " (of " + Math.round(num(e.boiler_max_psi)) + ")" : ""));
+        }
+        var s = CUT_STATES[e.cutoff_state];
+        if (s) parts.push(s);
+        return parts.join(" · ");
+    }
+    function steamLow(e) {
+        return !!(e && num(e.boiler_pct) != null && num(e.boiler_pct) < 80);
+    }
+    function buildHoldPressure(locoId, enabled) {
+        if (!locoId) return { error: "no locomotive" };
+        if (typeof enabled !== "boolean") return { error: "enabled must be true or false" };
+        return { args: { action: "hold_pressure", id: String(locoId), enabled: enabled } };
+    }
+    function holdLabel(on) { return "Hold pressure (cutoff): " + (on ? "ON" : "OFF"); }
 
     function fmtFeet(cm) {
         var ft = Number(cm) / CM_PER_FT;
@@ -244,7 +280,8 @@
         MPH_PER_MS: MPH_PER_MS, MAX_POINTS: MAX_POINTS, SIMPLIFY_CM: SIMPLIFY_CM,
         msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,
         pickLoco: pickLoco, misalignedWarning: misalignedWarning, canControl: canControl,
-        buildAutoStop: buildAutoStop, buildCruise: buildCruise, statusFor: statusFor, fmtFeet: fmtFeet
+        buildAutoStop: buildAutoStop, buildCruise: buildCruise, statusFor: statusFor, fmtFeet: fmtFeet,
+        isSteam: isSteam, steamText: steamText, steamLow: steamLow, buildHoldPressure: buildHoldPressure, holdLabel: holdLabel
     };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (root) root.RailAutopilot = api;

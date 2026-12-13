@@ -58,6 +58,21 @@ return function(scripts_dir, sc)
         bIsLoco = true, maxspeedms = sc.maxspeed or 18,
         MyRegulator = reg_part, MyBrake = brake_part, MyReverser = rev_part,
     }
+    -- XZX-44: optional boiler (sc.boiler = {pmax, p0, gen, use}): CurrentBoilerPressure / MaxBoilerPressure in psi.
+    -- Steam made: gen psi/s. Steam used: use x regulator x |reverser| x (0.4 + v / 8) psi/s. Pull x p / pmax.
+    local boiler = nil
+    if sc.boiler then
+        st.pmax = sc.boiler.pmax or 160
+        st.p = sc.boiler.p0 or st.pmax
+        boiler = part("Boiler_1", {})
+        setmetatable(boiler, { __index = function(_, k)
+            if k == "CurrentBoilerPressure" then return st.p end
+            if k == "MaxBoilerPressure" then return st.pmax end
+            if k == "bHasUnlimitedSteam" then return sc.boiler.unlimited == true end
+        end })
+        props.MyBoiler = boiler
+    end
+    st.rev_writes = 0
     local methods = {
         IsValid = function() return not st.dead end,
         GetFullName = function() return "BP_Loco_C /Game/Maps/Mainland.Mainland:PersistentLevel.BP_Loco_C_1" end,
@@ -71,6 +86,13 @@ return function(scripts_dir, sc)
         SetRegulatorValue = function(self, v) st.reg = math.max(0, math.min(1, v)); st.writes = st.writes + 1 end,
         ControlsSetBrakeValue = function(self, v) st.brake = math.max(0, math.min(1, v)); st.writes = st.writes + 1 end,
         SetBrakeValue = function(self, v) st.brake = math.max(0, math.min(1, v)); st.writes = st.writes + 1 end,
+        -- XZX-44: reverser setters like mu_sim (ControlsSetReverserValue does not stick); sc.rev_stuck = neither does
+        ControlsSetReverserValue = function(self, v) st.rev_calls = (st.rev_calls or 0) + 1 end,
+        SetReverserValue = function(self, v)
+            st.rev_calls = (st.rev_calls or 0) + 1
+            if sc.rev_stuck then return end
+            st.rev = math.max(-1, math.min(1, v)); st.rev_writes = st.rev_writes + 1; st.writes = st.writes + 1
+        end,
     }
     setmetatable(car, { __index = function(_, k)
         if methods[k] then return methods[k] end
@@ -96,6 +118,12 @@ return function(scripts_dir, sc)
         local _, _, _, grade = at(st.s)
         -- traction: regulator share of the force limit, capped by power at speed, x reverser magnitude
         local want = st.reg * math.min(F_max, P_max / math.max(st.v, 1)) * math.min(1, math.abs(st.rev) / 0.5)
+        if st.pmax then
+            local b = sc.boiler
+            st.p = math.max(0, math.min(st.pmax, st.p + ((b.gen or 1.5) - (b.use or 2) * st.reg * math.abs(st.rev) * (0.4 + st.v / 8)) * dt))
+            want = want * st.p / st.pmax
+            st.min_abs_rev = math.min(st.min_abs_rev or 9, math.abs(st.rev))
+        end
         st.slip = false
         if adhesion and want > adhesion then
             st.slip = true
@@ -124,7 +152,7 @@ return function(scripts_dir, sc)
         st.t = st.t + dt
     end
 
-    local res = { st = st, ap = ap, acks = acks, logs = logs, trace = trace, route_total = R.total, at = at }
+    local res = { st = st, ap = ap, acks = acks, logs = logs, trace = trace, route_total = R.total, at = at, sc = sc }
     -- run for `secs`, autopilot every tick_s; `hook(t)` may poke the rig (player moves a lever, ...)
     function res.run(secs, hook)
         local tick_s = (config.autopilot_tick_ms or 200) / 1000
@@ -138,7 +166,7 @@ return function(scripts_dir, sc)
                 next_tick = st.t + tick_s - 1e-9
                 if ap.active() then ap.tick(tick_s) end
                 local s = ap.status()
-                trace[#trace + 1] = { t = st.t, v = st.v, s = st.s, reg = st.reg, brake = st.brake, slip = st.slip,
+                trace[#trace + 1] = { t = st.t, v = st.v, s = st.s, reg = st.reg, brake = st.brake, slip = st.slip, rev = st.rev, p = st.p, cutoff = s.cutoff, cstate = s.cutoff_state,
                     phase = s.phase, active = s.active, rem = s.remaining_cm, target = s.target_ms }
             end
         end

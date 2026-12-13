@@ -556,6 +556,12 @@ body.route-picking #map { cursor: crosshair; }
 .autopilot button:disabled { opacity: 0.55; cursor: not-allowed; }
 .ap-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: rgba(120, 130, 120, 0.25); color: var(--muted); }
 .ap-badge.on { background: rgba(63, 193, 255, 0.2); color: #8fdcff; }
+/* XZX-44: cutoff / boiler line and the Hold pressure switch */
+.autopilot .ap-steam { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.autopilot .ap-steam.low { color: #ffb36b; }
+.autopilot .ap-hold { margin-top: 6px; }
+.autopilot button.ap-toggle.on { border-color: #3fc1ff; color: #8fdcff; }
+.autopilot button.ap-toggle.off { opacity: 0.85; }
 .ap-badge.slip { background: rgba(255, 170, 60, 0.25); color: #ffc36b; }
 .ap-badge.arrived { background: rgba(90, 200, 120, 0.22); color: #8fe3a5; }
 .ap-badge.stopped { background: rgba(255, 120, 90, 0.2); color: #ff9c80; }

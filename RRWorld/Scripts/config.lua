@@ -73,6 +73,17 @@ return {
     autopilot_slip_recover_per_s = 0.03,
     autopilot_stuck_s = 20,             -- regulator wide open and not moving this long = safe stop
     autopilot_derail_tilt_deg = 20,     -- loco pitched or rolled more than this = derailed, safe stop
+    -- XZX-44 hold boiler pressure with the cutoff (steam locos with a MyBoiler; all have defaults in autopilot.lua,
+    -- so an older config.lua works). The autopilot only shortens / lengthens the reverser in the driver's direction:
+    -- never the sign, never under autopilot_cutoff_min, never past the driver's setting at engage; stops leave it.
+    autopilot_hold_pressure = true,     -- default for every engage (the map's "Hold pressure (cutoff)" switch per train)
+    autopilot_cutoff_min = 0.2,         -- shortest reverser it will go to (absolute; never below 0.1)
+    autopilot_pressure_low = 0.80,      -- under this share of MaxBoilerPressure: notch back
+    autopilot_pressure_ok = 0.90,       -- over this share (and more pull wanted): notch back out
+    autopilot_pressure_full = 0.97,     -- over this share with the regulator open: notch back out too
+    autopilot_cutoff_down_per_s = 0.05, -- notching back, at most this much reverser per second
+    autopilot_cutoff_up_per_s = 0.03,   -- notching out, at most this much per second
+    autopilot_cutoff_write_step = 0.02, -- write the reverser in steps of this size
     -- XZX-37 MU sync: in a train with 2+ locos the regulator, brake and reverser move together (in game and from
     -- the map), the reverser with each loco's relative facing, and cruise / auto-stop drive every loco. The map's
     -- "Sync locos (MU)" switch turns it off for one train; mu_sync_default = false makes it opt-in per train;
