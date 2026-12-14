@@ -67,6 +67,7 @@ return function(config, util, ipc, export, mu, dispatch)
     local LAST_MAX = 8
     local function key(id) return id ~= nil and tostring(id):upper() or "" end
     local boiler_of, read_boiler   -- XZX-44 (defined with the cutoff code below)
+    local autofire_mod = nil       -- XZX-47: autofire.lua (set by main.lua), only read for the status
 
     local function cfg(name, default)
         local v = config[name]
@@ -225,6 +226,11 @@ return function(config, util, ipc, export, mu, dispatch)
             has_route = s.disp ~= nil or nil, line_ahead = s.disp and s.disp.line_ahead or nil,
             holding_for = s.active and s.hold_for or nil, hold_reason = s.active and s.hold_why or nil,
             hold_cm = s.active and s.hold_head and s.disp and math.floor(s.hold_head - (s.along or 0) - s.disp.head_off + 0.5) or nil,
+            -- XZX-47 (worst loco of the train)
+            autofire_state = s.active and s.fire and s.fire.state or nil,
+            autofire_water = s.active and s.fire and s.fire.wstate or nil,
+            firebox_pct = s.active and s.fire and s.fire.firebox_pct or nil,
+            tender_fuel = s.active and s.fire and s.fire.tender_fuel or nil,
         }
     end
     -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
@@ -1082,6 +1088,29 @@ return function(config, util, ipc, export, mu, dispatch)
     -- XZX-45: ---- approach-time lining and shared-track priority (dispatch.lua) -----------------------------
     -- commands.lua hands over the "switch" command's verified setter (host only); nothing is thrown without it.
     function M.set_switcher(fn) switcher = fn end
+
+    -- XZX-47: the locos autofire looks after: every engaged train's lead and MU helpers ({id, car}).
+    function M.set_autofire(af) autofire_mod = af end
+    function M.fire_units()
+        local out = {}
+        for _, s in ipairs(each()) do
+            if s.active and util.alive(s.car) then
+                out[#out + 1] = { id = s.id, car = s.car }
+                for _, h in ipairs(s.helpers or {}) do
+                    if util.alive(h.car) then out[#out + 1] = { id = h.id, car = h.car } end
+                end
+            end
+        end
+        return out
+    end
+    -- refreshes s.fire (the train's worst autofire status) for status_of; cheap (no UE calls)
+    local function fire_status(s)
+        if not autofire_mod then s.fire = nil return end
+        local ids = { s.id }
+        for _, h in ipairs(s.helpers or {}) do ids[#ids + 1] = h.id end
+        local ok, w = pcall(autofire_mod.worst, ids)
+        s.fire = ok and w or nil
+    end
     -- The export hands over the car positions it already read ({id, x, y, v}) while a route needs them.
     function M.wants_cars()
         if not dispatch then return false end
@@ -1276,6 +1305,7 @@ return function(config, util, ipc, export, mu, dispatch)
         end
         for _, s in ipairs(each()) do
             if sessions[key(s.id)] == s then
+                pcall(fire_status, s)   -- XZX-47
                 local ok, err = pcall(step, s, dt)
                 if not ok then
                     local why = "autopilot error: " .. tostring(err)

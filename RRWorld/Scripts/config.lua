@@ -102,6 +102,24 @@ return {
     autopilot_switch_clear_m = 10,      -- a car centre within this of a switch (toe to leg ends) occupies it
     autopilot_resume_delay_s = 2,       -- after a hold clears, wait this long before driving on
     autopilot_manual_idle_s = 20,       -- a manual train standing still this long outside shared track loses its claim
+    -- XZX-47 water and fire (all have defaults in commands.lua / autofire.lua, so an older config.lua works).
+    -- fill_water (the map's "Fill water" button, host only, under 0.5 mph) sets the boiler and tender water to max:
+    -- Anthony's one approved cheat. Autofire feeds the firebox from the loco's own tender while RailLink's autopilot
+    -- drives it and nobody is in the cab (the game only fires it while a player is aboard); the fuel really leaves
+    -- the tender.
+    allow_fill_water = true,
+    autofire = true,                    -- autopilot locos (lead + MU helpers) with nobody aboard
+    autofire_all_unattended = false,    -- also every other steam loco nobody is in (host only)
+    autofire_lo = 0.45,                 -- start feeding under this share of MaxFuel in the firebox
+    autofire_hi = 0.75,                 -- feed up to this share
+    autofire_pressure_low = 0.85,       -- also start (up to autofire_hi) when the pressure is under this share
+    autofire_rate_per_s = 0.02,         -- at most this share of MaxFuel per second
+    autofire_tender_min = 2,            -- leave at least this much fuel in the tender
+    autofire_water = false,             -- also tender water into the boiler (off until checked in the game)
+    autofire_water_lo = 0.5,            -- start under this share of MaxWaterAmount
+    autofire_water_hi = 0.8,            -- up to this share
+    autofire_water_rate_per_s = 0.02,   -- at most this share of MaxWaterAmount per second
+    autofire_log_s = 60,                -- summary log line at most this often while feeding
     -- XZX-37 MU sync: in a train with 2+ locos the regulator, brake and reverser move together (in game and from
     -- the map), the reverser with each loco's relative facing, and cruise / auto-stop drive every loco. The map's
     -- "Sync locos (MU)" switch turns it off for one train; mu_sync_default = false makes it opt-in per train;

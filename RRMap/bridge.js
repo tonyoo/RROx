@@ -255,6 +255,10 @@ module.exports = function makeBridge(BRIDGE) {
             if (!RESCUE_MODES.has(mode)) throw new Error("bad rescue mode");
             return { cmd: "rescue_car", args: { id: hexId(args.id), mode: mode, save_first: args.save_first === true } };
         }
+        if (cmd === "fill_water") {
+            // XZX-47: host only (RRWorld checks is_host and refuses at 0.5 mph or more). Boiler + tender water to max.
+            return { cmd: "fill_water", args: { id: hexId(args.id) } };
+        }
         if (cmd === "uncouple_car") {
             // Host only. Opens one coupler via ServerSetRaycastCoupler. end is "front" or "rear".
             const end = String(args.end || "");

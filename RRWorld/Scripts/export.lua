@@ -657,6 +657,7 @@ return function(config, util, ipc)
         return row, sw
     end
 
+    local autofire_on = false   -- XZX-47: autofire.lua loaded (main.lua set_autofire)
     local function features()
         return util.omap({
             { "switches", true },
@@ -676,6 +677,8 @@ return function(config, util, ipc)
             { "mu_sync", config.allow_mu_sync ~= false },
             { "dispatch", config.allow_autopilot ~= false and config.autopilot_dispatch ~= false },   -- XZX-45
             { "loaders", true },   -- XZX-46: cars carry loadable / caps, cranes carry yaw / working / load_cap
+            { "fill_water", config.allow_fill_water ~= false },   -- XZX-47
+            { "autofire", autofire_on and config.autofire ~= false or false },   -- XZX-47
         })
     end
 
@@ -1142,6 +1145,8 @@ return function(config, util, ipc)
     function M.set_autopilot(ap)
         autopilot_mod = ap
     end
+
+    function M.set_autofire(af) autofire_on = af ~= nil end
 
     function M.set_mu(m)
         mu_mod = m

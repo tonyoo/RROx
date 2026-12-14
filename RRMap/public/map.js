@@ -1971,6 +1971,21 @@
         if (item.loco) {
             addBar(el, "Sand", item.sand && item.sand.amount, item.sand && item.sand.max);
             addBar(el, "Boiler water", boiler.water, boiler.water_max);
+            // XZX-47: Fill water (host / full control, loco stopped; two clicks)
+            if (window.RailWater) {
+                try {
+                    var hasTender = !!tenderFor(item);
+                    window.RailWater.addFillButton(el, item, {
+                        document: document, sendCommand: sendCommand, later: function (f, ms) { setTimeout(f, ms); },
+                        ctx: function () {
+                            var live = frameById(item.id) || item;
+                            var role = autopilotUI && autopilotUI.role ? autopilotUI.role() : { local: true, role: "full" };
+                            return { features: features(), canCommand: canCommand(), hasTender: hasTender,
+                                canControl: !!(role && (role.local || role.role === "full")), speed: live.speed };
+                        },
+                    });
+                } catch (e) {}
+            }
             addBar(el, "Firebox fuel" + (fuelLabel ? " (" + fuelLabel + ")" : ""), boiler.fuel, boiler.fuel_max);
         } else if (item.sand) {
             addBar(el, "Sand", item.sand.amount, item.sand.max);

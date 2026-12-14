@@ -72,6 +72,16 @@ local ok_boot, boot_err = pcall(function()
     local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu, dispatch)
     if export.set_autopilot then export.set_autopilot(autopilot) end
     if mu then mu.set_autopilot(autopilot) end
+    -- XZX-47: autofire (firebox fed from the tender while the autopilot drives and nobody is aboard). Optional: a
+    -- missing autofire.lua only turns the feature off.
+    local autofire = nil
+    local ok_af, af_or_err = pcall(function() return load_sibling("autofire")(config, util, ipc, export) end)
+    if ok_af then autofire = af_or_err else log("autofire unavailable: " .. tostring(af_or_err)) end
+    if autofire then
+        if autopilot.set_autofire then autopilot.set_autofire(autofire) end
+        if autopilot.fire_units then autofire.set_units(autopilot.fire_units) end
+    end
+    if export.set_autofire then export.set_autofire(autofire) end
     local commands = load_sibling("commands")(config, util, ipc, export, autopilot, mu)
 
     log("bridge dir " .. config.bridge_dir)
@@ -123,6 +133,12 @@ local ok_boot, boot_err = pcall(function()
         else
             ap_last = nil
             ap_count = 0
+        end
+        -- XZX-47: autofire works about once a second (nothing to do while no train is on autopilot and
+        -- autofire_all_unattended is off)
+        if autofire then
+            local ok_af_t, err_af_t = pcall(autofire.tick, poll_ms / 1000)
+            if not ok_af_t then log("autofire error: " .. tostring(err_af_t)) end
         end
         -- XZX-37: MU sync step every mu_tick_ms, only while a train with 2+ locos exists
         if mu and mu.active() then
@@ -246,6 +262,7 @@ local ok_boot, boot_err = pcall(function()
         RegisterLoadMapPostHook(function()
             export.on_load_map()
             pcall(autopilot.reset, "world loaded")
+            if autofire then pcall(autofire.reset) end
             if mu then pcall(mu.reset) end
             -- A load is a natural hitch: start the stall clock fresh, then check.
             last_tick = os.time()

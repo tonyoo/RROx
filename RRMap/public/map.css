@@ -605,3 +605,9 @@ body.route-picking #map { cursor: crosshair; }
 .spot-status.ok { color: #ffd24a; }
 .spot-status.done { color: #8fe3a5; }
 .spot-status.warn, .spot-status.stock0 { color: #ff8a64; }
+
+/* XZX-47 Fill water */
+.fill-water { margin: 2px 0 6px; }
+.fill-water-btn { font-size: 12px; padding: 2px 8px; }
+.fill-water-btn.confirm { background: #8a5a12; color: #fff; }
+.fill-water-result.bad { color: #ffb36b; }

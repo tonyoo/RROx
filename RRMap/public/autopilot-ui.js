@@ -111,10 +111,13 @@
             // XZX-44: steam line and the hold switch
             var e = st.entry || null;
             var stxt = e ? A.steamText(e) : "";
+            // XZX-47: autofire on the same line
+            var ftxt = e && A.fireText ? A.fireText(e) : "";
+            if (ftxt) stxt = stxt ? stxt + " \u00b7 " + ftxt : ftxt;
             if (entry.steam) {
                 if (entry.steam.textContent !== stxt) entry.steam.textContent = stxt;
                 entry.steam.hidden = !stxt;
-                var scls = "ap-steam" + (A.steamLow(e) ? " low" : "");
+                var scls = "ap-steam" + (A.steamLow(e) || (A.fireLow && A.fireLow(e)) ? " low" : "");
                 if (entry.steam.className !== scls) entry.steam.className = scls;
             }
             if (entry.hold) {

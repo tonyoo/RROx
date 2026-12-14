@@ -931,6 +931,100 @@ return function(config, util, ipc, export, autopilot, mu)
         return false
     end
 
+    -- XZX-47: fill_water (host only: run() checks is_host first). Anthony's one approved cheat (14 Dec 2026): set a
+    -- loco's boiler water (ABoiler.CurrentWaterAmount) and its tender's water (ATender.CurrentWaterAmount) to their
+    -- MaxWaterAmount. Refused while the car moves at 0.5 mph or more. Boiler: ABoiler:ChangeWater(max - now), read
+    -- back: at max = it adds; at (max - now) = it sets, so ChangeWater(max); otherwise a raw property write. Tender:
+    -- ATender:SetAmountWater(max), then the same ChangeWater test, then a raw write. Every step is read back.
+    local FILL_MAX_MS = 0.2235      -- 0.5 mph in m/s
+    local function wtol(v) return math.max(0.5, math.abs(v) * 1e-4) end
+    local function fill_water_of(obj, tender)
+        local before, max = util.read_number(obj, "CurrentWaterAmount"), util.read_number(obj, "MaxWaterAmount")
+        if before == nil or not max or max <= 0 then return nil end
+        local res = { before = before, max = max, after = before }
+        local function at_max()
+            local v = util.read_number(obj, "CurrentWaterAmount")
+            res.after = v
+            return v ~= nil and math.abs(v - max) <= wtol(max)
+        end
+        if max - before <= wtol(max) then res.how, res.ok = "already full", true return res end
+        if tender then
+            pcall(function() obj:SetAmountWater(max) end)
+            if at_max() then res.how, res.ok = "SetAmountWater", true return res end
+        end
+        local cur = util.read_number(obj, "CurrentWaterAmount") or before
+        local need = max - cur
+        if pcall(function() obj:ChangeWater(need) end) then
+            local v = util.read_number(obj, "CurrentWaterAmount")
+            if v and math.abs(v - max) <= wtol(max) then res.after, res.how, res.ok = v, "ChangeWater adds", true return res end
+            if v and math.abs(v - need) <= wtol(max) and math.abs(v - cur) > wtol(max) then
+                pcall(function() obj:ChangeWater(max) end)
+                if at_max() then res.how, res.ok = "ChangeWater sets", true return res end
+            end
+        end
+        pcall(function() obj.CurrentWaterAmount = max end)
+        if at_max() then res.how, res.ok = "raw write", true return res end
+        -- nothing reached max: never leave it lower than it was
+        local v = util.read_number(obj, "CurrentWaterAmount")
+        if v and v < before then pcall(function() obj.CurrentWaterAmount = before end) at_max() end
+        res.how, res.ok = "failed", false
+        return res
+    end
+    local function water_tender_of(car)
+        local t = util.child(car, "MyTender")
+        if t and (util.read_number(t, "MaxWaterAmount") or 0) > 0 then return t end
+        for _, p in ipairs({ "CoupledCarFront", "CoupledCarRear" }) do
+            local o = util.child(car, p)
+            if o and util.read_bool(o, "bIsTender") then
+                local t2 = util.child(o, "MyTender")
+                if t2 and (util.read_number(t2, "MaxWaterAmount") or 0) > 0 then return t2 end
+            end
+        end
+        return nil
+    end
+    local function wfmt(v)
+        if type(v) ~= "number" then return "?" end
+        local s = string.format("%.0f", v)
+        local out, n = "", #s
+        for i = 1, n do
+            out = out .. s:sub(i, i)
+            local left = n - i
+            if left > 0 and left % 3 == 0 and s:sub(1, i) ~= "-" then out = out .. "," end
+        end
+        return out
+    end
+    local function do_fill_water(args)
+        if config.allow_fill_water == false then
+            return false, "fill water is off: set allow_fill_water = true in RRWorld\\Scripts\\config.lua and restart the game"
+        end
+        local car = find_id(FRAME_CLASSES, args and args.id)
+        if not car then return false, "not found" end
+        local v = util.read_number(car, "VelocityMetersPerSecond")
+        if v and math.abs(v) >= FILL_MAX_MS then
+            return false, string.format("moving (%.1f mph): stop the loco first (under 0.5 mph)", math.abs(v) * 2.23694)
+        end
+        local boiler = util.child(car, "MyBoiler")
+        if boiler and (util.read_number(boiler, "MaxWaterAmount") or 0) <= 0 then boiler = nil end
+        local tender = water_tender_of(car)
+        if not boiler and not tender then return false, "no boiler or tender water on this car" end
+        local parts, all_ok = {}, true
+        for _, it in ipairs({ { "boiler", boiler, false }, { "tender", tender, true } }) do
+            if it[2] then
+                local r = fill_water_of(it[2], it[3])
+                if not r then
+                    parts[#parts + 1] = it[1] .. " water unreadable"
+                    all_ok = false
+                else
+                    parts[#parts + 1] = string.format("%s %s -> %s of %s (%s)", it[1], wfmt(r.before), wfmt(r.after), wfmt(r.max), r.how)
+                    if not r.ok then all_ok = false end
+                end
+            end
+        end
+        local msg = (all_ok and "filled " or "fill incomplete: ") .. table.concat(parts, "; ")
+        util.log("fill_water " .. tostring(args.id) .. ": " .. msg)
+        return all_ok, msg
+    end
+
     local function run(cmd, args, gm, id)
         if BLOCKED[cmd] then return false, "not available" end
         if cmd == "ping" then
@@ -955,6 +1049,7 @@ return function(config, util, ipc, export, autopilot, mu)
         if cmd == "set_car_brake" then return do_car_brake(args) end
         if cmd == "rescue_car" then return do_rescue(args, gm, id) end
         if cmd == "uncouple_car" then return do_uncouple(args) end
+        if cmd == "fill_water" then return do_fill_water(args) end   -- XZX-47
         -- XZX-37: MU sync on / off for one multi-loco train (host only)
         if cmd == "mu_sync" then
             if not mu then return false, "MU sync not loaded" end

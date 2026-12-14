@@ -196,6 +196,21 @@
         if (s) parts.push(s);
         return parts.join(" · ");
     }
+    // XZX-47: autofire line (firebox fed from the tender while nobody is aboard); "" when RRWorld sends nothing
+    function fireText(e) {
+        if (!e || !e.autofire_state) return "";
+        var pct = num(e.firebox_pct) != null ? " (firebox " + Math.round(num(e.firebox_pct)) + "%)" : "";
+        var t = num(e.tender_fuel);
+        var w = e.autofire_water === "feeding water" ? " \u00b7 feeding water from tender" : (e.autofire_water === "tender water low" ? " \u00b7 tender water low" : "");
+        switch (e.autofire_state) {
+            case "firing from tender": return "Firing from tender" + pct + w;
+            case "tender fuel low": return "Tender fuel low" + (t != null ? " (" + (Math.round(t * 10) / 10) + " left)" : "") + pct + w;
+            case "setter failed": return "Autofire stopped: the game did not take the fuel" + pct;
+            case "ok": return w ? ("Firebox ok" + pct + w) : "";
+            default: return w ? w.replace(/^ \u00b7 /, "") : "";
+        }
+    }
+    function fireLow(e) { return !!(e && (e.autofire_state === "tender fuel low" || e.autofire_state === "setter failed" || e.autofire_water === "tender water low")); }
     function steamLow(e) {
         return !!(e && num(e.boiler_pct) != null && num(e.boiler_pct) < 85);
     }
@@ -316,7 +331,7 @@
         msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,
         pickLoco: pickLoco, misalignedWarning: misalignedWarning, canControl: canControl,
         buildAutoStop: buildAutoStop, buildCruise: buildCruise, statusFor: statusFor, fmtFeet: fmtFeet,
-        isSteam: isSteam, steamText: steamText, steamLow: steamLow, buildHoldPressure: buildHoldPressure, holdLabel: holdLabel
+        isSteam: isSteam, steamText: steamText, steamLow: steamLow, fireText: fireText, fireLow: fireLow, buildHoldPressure: buildHoldPressure, holdLabel: holdLabel
     };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (root) root.RailAutopilot = api;
