@@ -64,7 +64,12 @@ local ok_boot, boot_err = pcall(function()
     if ok_mu then mu = mu_or_err else log("MU sync unavailable: " .. tostring(mu_or_err)) end
     if mu and export.set_mu then export.set_mu(mu) end
     -- XZX-36: cruise control / auto-stop. Costs nothing until a loco is engaged.
-    local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu)
+    -- XZX-45: approach-time switch lining and shared-track priority. Optional: a missing dispatch.lua only turns
+    -- the feature off (the autopilot drives as before).
+    local dispatch = nil
+    local ok_d, d_or_err = pcall(function() return load_sibling("dispatch")(config, util) end)
+    if ok_d then dispatch = d_or_err else log("dispatch unavailable: " .. tostring(d_or_err)) end
+    local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu, dispatch)
     if export.set_autopilot then export.set_autopilot(autopilot) end
     if mu then mu.set_autopilot(autopilot) end
     local commands = load_sibling("commands")(config, util, ipc, export, autopilot, mu)

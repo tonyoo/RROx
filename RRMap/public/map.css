@@ -582,3 +582,18 @@ body.route-picking #map { cursor: crosshair; }
 #share-settings .share-status:empty { display: none; }
 #settings { max-height: calc(100% - 80px); overflow: auto; }
 #share-settings .share-field span { flex: 0 0 auto; }
+
+/* XZX-45: approach-time switch lining and shared-track priority */
+.ap-badge.hold { background: rgba(255, 74, 74, 0.18); color: #ff9c8c; }
+.route-ahead { margin-top: 6px; }
+.route-ahead button.ap-toggle.on { border-color: #3fc1ff; color: #8fdcff; }
+.route-ahead button.ap-toggle.off { opacity: 0.85; }
+.route-ahead button.ap-toggle:disabled { opacity: 0.5; }
+.ds-note { opacity: 0.85; }
+.ds-hold { margin: 6px 0 0; }
+.route-overlap.wait { background: rgba(255, 74, 74, 0.12); color: #ffb0a0; border-left-color: #ff4a4a; }
+.route-overlap.ds-manual { border-left-color: #ff4a4a; }
+.route-sw-list li.ds-lined { color: #8fe3a5; }
+.route-sw-list li.ds-holding { color: #ff8a7a; font-weight: 600; }
+.route-sw-list li.ds-passed { opacity: 0.6; }
+.route-note.ap-info { color: #8fdcff; }

@@ -15,6 +15,66 @@ const NAME_MAX = 40;
 const LINE_MAX = 16384;
 const AP_MAX_POINTS = 600;
 const AP_MAX_MS = 25;
+// XZX-45: a route's switches and track pieces ride along with the engage (and watch) command
+const AP_MAX_SWITCHES = 200;
+const AP_MAX_PIECES = 600;
+const AP_MAX_CM = 1e8;
+
+function finiteCm(v, what) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || Math.abs(n) > AP_MAX_CM) throw new Error("bad " + what);
+    return Math.round(n);
+}
+function routePoints(pts) {
+    if (!Array.isArray(pts) || pts.length < 2 || pts.length > AP_MAX_POINTS) throw new Error("bad route points (2.." + AP_MAX_POINTS + ")");
+    return pts.map(function (p) {
+        if (!Array.isArray(p) || p.length < 2 || p.length > 3) throw new Error("bad route point");
+        const xyz = [Number(p[0]), Number(p[1]), Number(p[2] == null ? 0 : p[2])];
+        if (!xyz.every(function (v) { return Number.isFinite(v) && Math.abs(v) < AP_MAX_CM; })) throw new Error("bad route point");
+        return xyz.map(Math.round);
+    });
+}
+// XZX-45: switches [[id, state, a_cm, b_cm, [x, y, ...footprint]]], pieces [[id, a_cm, b_cm]], head_cm, train_cm,
+// head_car, line_ahead, sig. Copies what is valid into out; throws on anything malformed.
+function routeExtras(args, out, hexId) {
+    if (args.switches != null) {
+        if (!Array.isArray(args.switches) || args.switches.length > AP_MAX_SWITCHES) throw new Error("bad route switches (max " + AP_MAX_SWITCHES + ")");
+        out.switches = args.switches.map(function (e) {
+            if (!Array.isArray(e) || e.length < 4 || e.length > 5) throw new Error("bad route switch");
+            const state = Number(e[1]);
+            if (!Number.isInteger(state) || state < 0 || state > 6) throw new Error("bad route switch state");
+            const row = [hexId(e[0]), state, finiteCm(e[2], "route switch distance"), finiteCm(e[3], "route switch distance")];
+            if (e[4] != null) {
+                if (!Array.isArray(e[4]) || e[4].length > 8 || e[4].length % 2) throw new Error("bad route switch footprint");
+                row.push(e[4].map(function (v) { return finiteCm(v, "route switch footprint"); }));
+            }
+            return row;
+        });
+    }
+    if (args.pieces != null) {
+        if (!Array.isArray(args.pieces) || args.pieces.length > AP_MAX_PIECES) throw new Error("bad route pieces (max " + AP_MAX_PIECES + ")");
+        out.pieces = args.pieces.map(function (e) {
+            if (!Array.isArray(e) || e.length !== 3) throw new Error("bad route piece");
+            return [hexId(e[0]), finiteCm(e[1], "route piece distance"), finiteCm(e[2], "route piece distance")];
+        });
+    }
+    ["head_cm", "train_cm"].forEach(function (k) {
+        if (args[k] == null) return;
+        const v = Number(args[k]);
+        if (!Number.isFinite(v) || v < 0 || v > 1e7) throw new Error("bad " + k);
+        out[k] = Math.round(v);
+    });
+    if (args.head_car != null) out.head_car = hexId(args.head_car);
+    if (args.line_ahead != null) {
+        if (typeof args.line_ahead !== "boolean") throw new Error("bad line_ahead");
+        out.line_ahead = args.line_ahead;
+    }
+    if (args.sig != null) {
+        if (typeof args.sig !== "string" || !/^[0-9A-Za-z_-]{1,64}$/.test(args.sig)) throw new Error("bad sig");
+        out.sig = args.sig;
+    }
+    return out;
+}
 
 function autopilotArgs(args, hexId) {
     const action = String(args.action || "");
@@ -31,6 +91,19 @@ function autopilotArgs(args, hexId) {
         if (typeof args.enabled !== "boolean") throw new Error("bad autopilot enabled");
         return { action: "hold_pressure", id: hexId(args.id), enabled: args.enabled };
     }
+    // XZX-45: approach-time lining on / off for one running train
+    if (action === "line_ahead") {
+        if (typeof args.enabled !== "boolean") throw new Error("bad autopilot enabled");
+        return { action: "line_ahead", id: hexId(args.id), enabled: args.enabled };
+    }
+    // XZX-45: the route of a train that is not on autopilot, so shared-track priority knows where it is going
+    if (action === "watch") {
+        const w = { action: "watch", id: hexId(args.id), points: routePoints(args.points) };
+        routeExtras(args, w, hexId);
+        if (!w.pieces || !w.pieces.length) throw new Error("bad route pieces (a watched route needs its track pieces)");
+        return w;
+    }
+    if (action === "unwatch") return { action: "unwatch", id: hexId(args.id) };
     if (action !== "engage") throw new Error("bad autopilot action");
     const mode = String(args.mode || "");
     if (mode !== "cruise" && mode !== "auto_stop") throw new Error("bad autopilot mode");
@@ -42,15 +115,20 @@ function autopilotArgs(args, hexId) {
         if (typeof args.hold_pressure !== "boolean") throw new Error("bad hold_pressure");
         out.hold_pressure = args.hold_pressure;
     }
-    if (mode === "auto_stop") {
-        const pts = args.points;
-        if (!Array.isArray(pts) || pts.length < 2 || pts.length > AP_MAX_POINTS) throw new Error("bad route points (2.." + AP_MAX_POINTS + ")");
-        out.points = pts.map(function (p) {
-            if (!Array.isArray(p) || p.length < 2 || p.length > 3) throw new Error("bad route point");
-            const xyz = [Number(p[0]), Number(p[1]), Number(p[2] == null ? 0 : p[2])];
-            if (!xyz.every(function (v) { return Number.isFinite(v) && Math.abs(v) < 1e8; })) throw new Error("bad route point");
-            return xyz.map(Math.round);
+    // XZX-45: cruise may carry the train's route too (lining as it approaches, shared-track priority)
+    if (mode === "cruise" && args.points != null) {
+        out.points = routePoints(args.points);
+        routeExtras(args, out, hexId);
+        ["train_mass_kg", "loco_mass_kg"].forEach(function (k) {
+            if (args[k] == null) return;
+            const v = Number(args[k]);
+            if (!Number.isFinite(v) || v <= 0 || v > 1e8) throw new Error("bad " + k);
+            out[k] = Math.round(v);
         });
+    }
+    if (mode === "auto_stop") {
+        out.points = routePoints(args.points);
+        routeExtras(args, out, hexId);
         const stop = Number(args.stop_cm);
         if (!Number.isFinite(stop) || stop <= 0 || stop > 1e8) throw new Error("bad stop distance");
         out.stop_cm = Math.round(stop);

@@ -71,6 +71,19 @@
             if (f.engines === false) return "Engine commands are turned off in this RRWorld build.";
             return "";
         }
+        // XZX-45: RRWorld lines switches as the train approaches and holds short for shared track
+        function dispatchOn() { var f = host.features ? host.features() : {}; return !!(f && f.dispatch === true && window.RailDispatch); }
+        // The route shown for this loco's train (route panel), with the train in route order: { route, cars } or null
+        function routeOf(locoId) {
+            var rt = host.routeForTrain ? host.routeForTrain(locoId) : null;
+            if (!rt || !rt.dest || !rt.result || rt.result.error) return null;
+            var f = host.frameById ? host.frameById(locoId) : null;
+            var c = f && host.consistOf ? host.consistOf(f) : null;
+            if (!c || !c.cars) return null;
+            var cars = c.cars.slice();
+            if (rt.flip) cars.reverse();
+            return { route: rt, cars: cars };
+        }
 
         function badge(parent, id) {
             var b = el("div", "ap-badge off", "");
@@ -88,7 +101,7 @@
         }
         function paint(entry) {
             var node = entry.node;
-            var st = A.statusForWorld(world(), entry.id, nowSec());   // XZX-39: this train's own autopilot
+            var st = A.statusForWorld(world(), entry.id, nowSec(), trainName);   // XZX-39: this train's own autopilot; XZX-45: hold text
             // the Disengage button follows the live status (the panel is not rebuilt while it has focus)
             if (entry.dis) entry.dis.disabled = !!entry.why || !st.active;
             var text = st.text + (!st.active && lastMsg ? lastMsg : "");
@@ -253,9 +266,14 @@
             button(acts, "Engage cruise", function () {
                 var mph = Math.max(2, Math.min(45, Number(input.value) || storedMph()));
                 storeMph(mph);
-                var b = A.buildCruise(item.id, A.mphToMs(mph), A.isSteam(item) ? storedHold() : undefined);
+                var hp = A.isSteam(item) ? storedHold() : undefined;
+                // XZX-45: with a route shown for this train, cruise lines its switches as it approaches and holds short
+                var ro = dispatchOn() ? routeOf(item.id) : null, note = "";
+                var b = ro ? A.buildCruise(item.id, A.mphToMs(mph), hp, { route: ro.route, cars: ro.cars, loco: item, lineAhead: ro.route.lineAhead !== false }) : null;
+                if (b && b.error) { note = " (route not sent: " + b.error + ")"; b = null; }
+                if (!b) b = A.buildCruise(item.id, A.mphToMs(mph), hp);
                 if (b.error) { host.setHint("Cruise: " + b.error); return; }
-                send(b.args, "Cruise " + mph + " mph");
+                send(b.args, "Cruise " + mph + " mph" + (b.route ? " on the route (" + b.switches + " switch" + (b.switches === 1 ? "" : "es") + ")" : "") + note);
             }, { cls: "primary", disabled: !!why || !item.loco,
                 title: why || "Holds this speed with the regulator and brake. Set the reverser first; moving any lever yourself hands control back." });
             entry.dis = button(acts, "Disengage", function () { disengage(item.id); },
@@ -280,6 +298,13 @@
             multiBar(box);
             panel.appendChild(box);
             var warn = A.misalignedWarning(route.plan);
+            // XZX-45: with "Line switches as the train approaches" the autopilot lines them itself
+            var ahead = dispatchOn() && route.lineAhead !== false;
+            if (warn && ahead) {
+                box.appendChild(el("p", "route-note ap-info", route.plan.misaligned.length + " switch" + (route.plan.misaligned.length === 1 ? " is" : "es are") +
+                    " lined against the route; the autopilot lines each one as the train approaches it (or holds short)."));
+                warn = "";
+            }
             if (warn) box.appendChild(el("p", "route-note missing ap-warn", warn));
             if (!A.canControl(role)) return;
             var why = whyNot();
@@ -290,9 +315,10 @@
                 (route.result.reversed ? "The route starts by backing up; use Flip direction." : "");
             var b1 = button(acts, "Auto-stop at destination (" + mph + " mph)", function () {
                 var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph()),
-                    holdPressure: A.isSteam(loco) ? storedHold() : undefined });
+                    holdPressure: A.isSteam(loco) ? storedHold() : undefined,
+                    dispatch: dispatchOn(), lineAhead: route.lineAhead !== false });   // XZX-45
                 if (built.error) { host.setHint("Auto-stop: " + built.error); return; }
-                send(built.args, "Auto-stop (" + A.fmtFeet(built.stopCm) + ")");
+                send(built.args, "Auto-stop (" + A.fmtFeet(built.stopCm) + (built.switches ? ", " + built.switches + " switch" + (built.switches === 1 ? "" : "es") + " lined as it approaches" : "") + ")");
             }, { cls: "primary", disabled: !!blocked,
                 title: blocked || "Drives to the destination at up to the cruise target speed and stops there. Set the reverser first; moving any lever yourself hands control back." });
             b1.id = "route-autostop";
@@ -300,7 +326,9 @@
             box.appendChild(acts);
             if (loco && A.isSteam(loco)) { rentry.why = why; holdSwitch(box, rentry); }
             if (blocked && !warn) box.appendChild(el("p", "route-note", blocked));
-            box.appendChild(el("p", "route-note", "Top speed is the cruise target from the loco panel. Line the switches, set the reverser, then engage."));
+            box.appendChild(el("p", "route-note", ahead
+                ? "Top speed is the cruise target from the loco panel. Set the reverser, then engage; switches are lined as the train approaches."
+                : "Top speed is the cruise target from the loco panel. Line the switches, set the reverser, then engage."));
         }
 
         // Ids of the train a frame belongs to: the frame itself plus every car coupled to it.
@@ -341,7 +369,8 @@
             if (!rt || rt.trainId == null) return "";
             var e = A.entryFor(world(), trainIds(rt.trainId));
             if (!e || !e.active) return "";
-            return (e.mode === "auto_stop" ? "auto-stop" : "cruise") + (e.target_ms != null ? " " + Math.round(A.msToMph(e.target_ms)) + " mph" : "");
+            return (e.mode === "auto_stop" ? "auto-stop" : "cruise") + (e.target_ms != null ? " " + Math.round(A.msToMph(e.target_ms)) + " mph" : "") +
+                (e.phase === "holding" || e.holding_for ? " \u00b7 holding" : "");   // XZX-45
         }
 
         return { addEnginePanel: addEnginePanel, routeExtras: routeExtras, onRouteClear: onRouteClear, onRoutesClear: onRoutesClear,

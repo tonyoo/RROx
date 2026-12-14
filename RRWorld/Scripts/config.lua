@@ -87,6 +87,19 @@ return {
     autopilot_cutoff_down_per_s = 0.05, -- notching back (or easing back to the baseline), at most this much per second
     autopilot_cutoff_up_per_s = 0.03,   -- notching out, at most this much per second
     autopilot_cutoff_write_step = 0.02, -- write the reverser in steps of this size
+    -- XZX-45 approach-time switch lining and shared-track priority (all have defaults in dispatch.lua /
+    -- autopilot.lua, so an older config.lua works). A train engaged with its route lines each switch on it only
+    -- when its front is within max(autopilot_line_ahead_min_m, braking distance + autopilot_line_margin_m); a
+    -- switch a car occupies is never thrown. Shared track goes to the train closest to it; the others stop their
+    -- front autopilot_hold_short_m before it and drive on when the holder's last car has cleared it.
+    autopilot_dispatch = true,          -- shared-track priority on / off (lining as the train approaches is per route)
+    autopilot_line_ahead_min_m = 150,   -- line a switch at least this far ahead (500 ft)
+    autopilot_line_margin_m = 60,       -- plus this much beyond the braking distance at the current speed
+    autopilot_hold_short_m = 15,        -- a held train stops its front this far before the switch / shared track
+    autopilot_car_half_m = 7,           -- half a car: from the routed end car's centre to its coupler
+    autopilot_switch_clear_m = 10,      -- a car centre within this of a switch (toe to leg ends) occupies it
+    autopilot_resume_delay_s = 2,       -- after a hold clears, wait this long before driving on
+    autopilot_manual_idle_s = 20,       -- a manual train standing still this long outside shared track loses its claim
     -- XZX-37 MU sync: in a train with 2+ locos the regulator, brake and reverser move together (in game and from
     -- the map), the reverser with each loco's relative facing, and cruise / auto-stop drive every loco. The map's
     -- "Sync locos (MU)" switch turns it off for one train; mu_sync_default = false makes it opt-in per train;

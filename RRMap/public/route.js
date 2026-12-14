@@ -466,7 +466,10 @@
             var sp = graph.splines[s.spline];
             var toe = sp.ports.start1 ? sp.ports.start1.pos : vec(sp.t.start);
             var facing = s.from === "start1" || (s.from == null && s.ta < s.tb);
-            out.push({ id: sp.id, required: s.req, segment: i, x: toe.x, y: toe.y, z: toe.z, facing: facing, cls: sp.t["class"] || "" });
+            // XZX-45: footprint (toe, then each leg end) for the game-side occupancy check
+            var fp = [toe.x, toe.y];
+            LEG_KEYS.forEach(function (k) { if (sp.ports[k] && sp.ports[k].pos) fp.push(sp.ports[k].pos.x, sp.ports[k].pos.y); });
+            out.push({ id: sp.id, required: s.req, segment: i, x: toe.x, y: toe.y, z: toe.z, facing: facing, cls: sp.t["class"] || "", fp: fp });
         });
         return out;
     }

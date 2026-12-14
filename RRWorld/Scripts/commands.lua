@@ -121,8 +121,9 @@ return function(config, util, ipc, export, autopilot, mu)
         return true, "saved " .. slot
     end
 
-    local function do_switch(args)
-        local track = find_id(TRACK_CLASSES, args.id)
+    local function do_switch(args, known)
+        -- XZX-45: the autopilot's just-in-time lining passes the switch object the export already holds
+        local track = known or find_id(TRACK_CLASSES, args.id)
         if not track then return false, "switch not found" end
         local raw_switch = util.read(track, "bIsSwitch")
         local max_state = util.read_number(track, "MaxSwitchState")
@@ -1052,6 +1053,18 @@ return function(config, util, ipc, export, autopilot, mu)
     end
 
     local M = {}
+
+    -- XZX-45: the autopilot lines switches on a route as the train approaches them with this same setter
+    -- (ServerIncreaseSplineTrackSwitchState steps, then SetSwitchStateDirectly, checked by readback). Host only:
+    -- on a client it does nothing and says so.
+    if autopilot and autopilot.set_switcher then
+        autopilot.set_switcher(function(id, state)
+            local gm = game_mode()
+            if gm and not is_host(gm) then return false, "not host (switches are lined by the host only)" end
+            local obj = export and export.switch_obj and export.switch_obj(id) or nil
+            return do_switch({ id = id, state = state }, obj)
+        end)
+    end
 
     function M.poll()
         local ran = false

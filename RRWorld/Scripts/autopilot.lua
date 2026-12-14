@@ -39,6 +39,14 @@
 -- (hold_pressure) or live from the map (action "hold_pressure"). Reads: CurrentBoilerPressure once per tick per
 -- driven steam loco (MaxBoilerPressure once at engage); nothing for a loco without a boiler.
 --
+-- XZX-45: a train engaged with its route (cruise or auto-stop, points + switches + pieces from the map) lines the
+-- switches on it just in time and takes part in shared-track priority (dispatch.lua): every tick the dispatcher
+-- gets each train's place on its own route and may set a hold point; the train then stops its front
+-- autopilot_hold_short_m short of the switch / shared section with the auto-stop braking curve, stands with the
+-- regulator closed and the brake on (reverser left as is), and drives on by itself once the hold clears. Routes of
+-- trains not on autopilot can be "watched" (the map sends them; position from the export's car positions) so
+-- the priority sees them; a train whose autopilot ends is watched from then on (it is still standing on its route).
+--
 -- Units: speeds in m/s (VelocityMetersPerSecond), distances in game cm. The map converts to mph and feet.
 local FRAME_CLASSES = { "Framecar", "AFramecar" }
 local REG_METHODS = { "ControlsSetRegulatorValue", "SetRegulatorValue" }
@@ -46,8 +54,13 @@ local BRAKE_METHODS = { "ControlsSetBrakeValue", "SetBrakeValue" }
 local REV_METHODS = { "ControlsSetReverserValue", "SetReverserValue" }
 local G = 9.81
 
-return function(config, util, ipc, export, mu)
+return function(config, util, ipc, export, mu, dispatch)
     local M = {}
+    local seq_n = 0        -- XZX-45: engage order (tie-break for shared track)
+    local watches = {}     -- XZX-45: key (upper case) -> watched route of a train not on autopilot
+    local cars_now = {}    -- XZX-45: { {id, x, y, v}, ... } from the last export (only while dispatch needs it)
+    local clock = 0        -- XZX-45: seconds of autopilot ticks (retry timers, idle timers)
+    local switcher = nil   -- XZX-45: function(id, state) -> ok, msg (commands.lua, the "switch" command's setter)
     local sessions = {}    -- XZX-39: lead id (upper case) -> engaged session
     local order = {}       -- lead ids in engage order (oldest first)
     local lasts = {}       -- status of recently ended sessions (oldest first, one per lead, at most LAST_MAX)
@@ -208,6 +221,10 @@ return function(config, util, ipc, export, mu)
             boiler_psi = s.psi and math.floor(s.psi * 10 + 0.5) / 10 or nil,
             boiler_max_psi = s.psi_max and math.floor(s.psi_max * 10 + 0.5) / 10 or nil,
             boiler_pct = s.pfrac and math.floor(s.pfrac * 100 + 0.5) or nil,
+            -- XZX-45
+            has_route = s.disp ~= nil or nil, line_ahead = s.disp and s.disp.line_ahead or nil,
+            holding_for = s.active and s.hold_for or nil, hold_reason = s.active and s.hold_why or nil,
+            hold_cm = s.active and s.hold_head and s.disp and math.floor(s.hold_head - (s.along or 0) - s.disp.head_off + 0.5) or nil,
         }
     end
     -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
@@ -291,7 +308,8 @@ return function(config, util, ipc, export, mu)
     end
     local STATUS_KEYS = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
         "regulator", "brake", "decel", "since", "ended", "loco_count",
-        "hold_pressure", "cutoff_state", "cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct" }
+        "hold_pressure", "cutoff_state", "cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct",
+        "has_route", "line_ahead", "holding_for", "hold_reason", "hold_cm" }
     local function omap_of(st)
         local kv = {}
         for _, k in ipairs(STATUS_KEYS) do
@@ -338,8 +356,14 @@ return function(config, util, ipc, export, mu)
     -- action: "none" (manual override / loco gone: touch nothing), "coast" (regulator 0),
     -- "safe" (regulator 0 + autopilot_safe_brake), "arrived" (regulator 0 + full brake)
     -- XZX-39: s.skip = { [ID] = true } locos a replacing session now drives: never written here.
+    local to_watch, watch_command   -- XZX-45 (defined with the dispatch code below)
     local function stop(s, reason, action, phase, ok)
         if not s or not remove_session(s) then return end
+        -- XZX-45: its shared-track claims go at once; the route stays watched (the train still stands on it)
+        local reset = phase == "world"
+        if reset then phase = "disengaged" end
+        if dispatch then pcall(dispatch.release, key(s.id)) end
+        if to_watch and not reset then pcall(to_watch, s) end
         local skip = s.skip or {}
         local wrote = ""
         if action ~= "none" and util.alive(s.car) and not skip[key(s.id)] then
@@ -551,6 +575,28 @@ return function(config, util, ipc, export, mu)
             util.log("autopilot: " .. msg)
             return true, msg
         end
+        -- XZX-45: approach-time lining on / off for one running train; watch / unwatch the route of a train that is
+        -- not on autopilot (the map sends it so shared-track priority knows where that train is going)
+        if action == "line_ahead" then
+            if type(args.enabled) ~= "boolean" then return false, "enabled must be true or false" end
+            local s = args.id ~= nil and tostring(args.id) ~= "" and session_for(args.id) or nil
+            if not s then return false, "no autopilot on that loco's train" end
+            if not s.disp then return false, "this train's autopilot has no route (engage it from the route panel)" end
+            s.disp.line_ahead = args.enabled
+            local msg = string.format("line switches as the train approaches %s loco %s", args.enabled and "on" or "off", tostring(s.id))
+            util.log("autopilot: " .. msg)
+            return true, msg
+        end
+        if action == "watch" then return watch_command(args) end
+        if action == "unwatch" then
+            local k = key(args.id)
+            if watches[k] then
+                watches[k] = nil
+                if dispatch then pcall(dispatch.release, k) end
+                return true, "no longer watching " .. k
+            end
+            return true, "was not watching " .. k
+        end
         if action ~= "engage" then return false, "bad action" end
         local mode = tostring(args.mode or "cruise")
         if mode ~= "cruise" and mode ~= "auto_stop" then return false, "bad mode" end
@@ -591,7 +637,9 @@ return function(config, util, ipc, export, mu)
         else s.hold = cfg("autopilot_hold_pressure", true) == true end
         s.boiler, s.pmax = boiler_of(car)
         s.pitch0, s.roll0 = tilt(car)
-        if mode == "auto_stop" then
+        -- XZX-36 auto-stop: the route is required. XZX-45: cruise may carry the train's route too (then it lines the
+        -- switches on it as it approaches them and holds short for shared track, but does not stop at the end).
+        if mode == "auto_stop" or args.points ~= nil then
             local r, why = make_route(args.points)
             if not r then return false, why end
             local x, y = util.actor_pos(car)
@@ -600,18 +648,29 @@ return function(config, util, ipc, export, mu)
             if lat > cfg("autopilot_off_route_cm", 1500) then
                 return false, string.format("the loco is %.0f m from the route; trace the route again", lat / 100)
             end
-            r.stop_at = clamp(tonumber(args.stop_cm) or r.total, 0, r.total)
+            r.stop_at = mode == "auto_stop" and clamp(tonumber(args.stop_cm) or r.total, 0, r.total) or r.total
             s.route, s.seg, s.along = r, seg, along
             s.tol = clamp(tonumber(args.tol_cm) or cfg("autopilot_stop_tolerance_cm", 300), 50, 3000)
-            s.remaining = r.stop_at - along
-            s.best_remaining = s.remaining
-            if s.remaining <= s.tol then return false, "already at the destination" end
+            if mode == "auto_stop" then
+                s.remaining = r.stop_at - along
+                s.best_remaining = s.remaining
+                if s.remaining <= s.tol then return false, "already at the destination" end
+            end
             -- conservative braking estimate (m/s^2): the configured value, less when the loco is small for the train
             local decel = cfg("autopilot_decel_ms2", 0.15)
             local lm, tm = tonumber(args.loco_mass_kg), tonumber(args.train_mass_kg)
             if lm and tm and tm > 0 and lm > 0 then decel = decel * clamp(3 * lm / tm, 0.2, 1) end
             s.decel = decel
             s.decel_max = decel
+            -- XZX-45: switches and track pieces on the route (approach-time lining, shared-track priority)
+            if dispatch then
+                local d, why2 = dispatch.parse(args)
+                if why2 then return false, "route: " .. why2 end
+                if d then
+                    if args.head_cm == nil and mode == "auto_stop" then d.head_off = math.max(0, r.total - r.stop_at) end
+                    s.disp = d
+                end
+            end
         end
         -- XZX-37: the other locos of the train (MU sync on): reverser = lead x relative facing, same regulator / brake
         s.helpers = {}
@@ -661,11 +720,25 @@ return function(config, util, ipc, export, mu)
             for _, h in ipairs(s.helpers) do o.skip[key(h.id)] = true end
             stop(o, "replaced by a new autopilot on " .. tostring(s.id), "coast", "disengaged", true)
         end
+        seq_n = seq_n + 1
+        s.seq = seq_n
         add_session(s)
+        -- XZX-45: now on autopilot, no longer just watched (by its lead, a helper, a replaced session or its head car)
+        watches[key(s.id)] = nil
+        for _, h in ipairs(s.helpers) do watches[key(h.id)] = nil end
+        for _, o in ipairs(olds) do watches[key(o.id)] = nil end
+        if s.disp and s.disp.head_car then
+            for k, w in pairs(watches) do if w.head_car == s.disp.head_car then watches[k] = nil end end
+        end
         s.v = math.abs(util.read_number(car, "VelocityMetersPerSecond") or 0)
         local msg = string.format("%s engaged: target %.1f m/s, regulator %.2f, brake %.2f, reverser %.2f", mode, target,
             s.reg_w, s.brake_w, s.rev0)
-        if s.route then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
+        if s.route and s.mode == "auto_stop" then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
+        if s.route and s.mode == "cruise" then msg = msg .. string.format(", along a %.0f ft route", (s.route.total - s.along) / 30.48) end
+        if s.disp then
+            msg = msg .. string.format(", %d switch%s on the route (%s)", #s.disp.switches, #s.disp.switches == 1 and "" or "es",
+                s.disp.line_ahead and "lined as the train approaches" or "not lined by the autopilot")
+        end
         if s.steam then
             msg = msg .. string.format(", hold pressure %s", s.hold and "on" or "off")
             if s.psi then msg = msg .. string.format(" (boiler %.0f of %.0f psi)", s.psi, s.psi_max or 0) end
@@ -721,8 +794,8 @@ return function(config, util, ipc, export, mu)
         return slip
     end
     local function speed_target(s)
-        if s.mode ~= "auto_stop" then return s.target_ms end
-        local rem_m = (s.remaining - s.tol * 0.5) / 100
+        if s.rem_eff == nil then return s.target_ms end   -- XZX-45: destination (auto-stop) or hold point, the nearer
+        local rem_m = (s.rem_eff - s.tol * 0.5) / 100
         local creep = cfg("autopilot_creep_ms", 0.9)
         -- downhill over the braking stretch makes braking weaker: a_eff = decel - g * sin(down grade)
         local a = s.decel
@@ -769,13 +842,29 @@ return function(config, util, ipc, export, mu)
         -- XZX-44: cutoff pressure hold (uses the previous tick's need for pull)
         manage_cutoff(s, dt)
 
-        -- route progress (auto-stop)
+        -- route progress (auto-stop; XZX-45: also cruise along a route)
+        s.rem_eff = nil
         if s.route then
             local x, y = util.actor_pos(s.car)
             if x == nil then stop(s, "loco position not readable", "safe", "disengaged", false); return end
             local r = s.route
             local along, lat, seg = project(r, x, y, s.seg - 3, s.seg + 40)
             if along == nil then stop(s, "lost the route", "safe", "disengaged", false); return end
+            -- XZX-45: cruise past the end of its route: dead-reckon on (the track beyond is not known) until the
+            -- whole train has passed the end, then drop the route (and its claims) and simply cruise on
+            local beyond = s.mode == "cruise" and s.along ~= nil and s.along >= r.total - 50
+            if beyond then
+                along, lat, seg = s.along + v * dt * 100, 0, r.n - 1
+                local back = along + (s.disp and (s.disp.head_off - s.disp.train) or 0) - cfg("autopilot_car_half_m", 7) * 100
+                if back > r.total + 1000 then
+                    util.log("autopilot: the whole train has passed the end of its route, cruising on without it loco " .. tostring(s.id))
+                    s.route, s.disp, s.hold_head, s.hold_why, s.hold_for, s.held = nil, nil, nil, nil, nil, false
+                    if dispatch then pcall(dispatch.release, key(s.id)) end
+                    s.stopping = false
+                    s.rem_eff = nil
+                    goto after_route
+                end
+            end
             if lat > cfg("autopilot_off_route_cm", 1500) then
                 s.off_n = s.off_n + 1
                 if s.off_n >= 5 then stop(s, string.format("off the route (%.0f m away)", lat / 100), "safe", "disengaged", false); return end
@@ -783,78 +872,129 @@ return function(config, util, ipc, export, mu)
                 s.off_n = 0
                 s.seg, s.along = seg, along
             end
-            s.remaining = r.stop_at - s.along
-            if s.remaining < s.best_remaining then s.best_remaining = s.remaining end
-            if s.remaining > s.best_remaining + cfg("autopilot_away_cm", 1000) then
-                stop(s, "moving away from the destination (check the reverser and the route direction)", "safe", "disengaged", false)
-                return
+            local auto = s.mode == "auto_stop"
+            if auto then
+                s.remaining = r.stop_at - s.along
+                if s.remaining < s.best_remaining then s.best_remaining = s.remaining end
+                if s.remaining > s.best_remaining + cfg("autopilot_away_cm", 1000) then
+                    stop(s, "moving away from the destination (check the reverser and the route direction)", "safe", "disengaged", false)
+                    return
+                end
             end
             -- down grade over the next ~300 m (or to the stop): positive = downhill, as a fraction
             local ahead = math.min(r.stop_at, s.along + 30000)
             local run = ahead - s.along
             s.grade_down = run > 500 and math.max(0, (z_at(r, s.along, s.seg) - z_at(r, ahead, s.seg)) / run) or 0
-            -- stopping: from the point where the stop distance (brake build-up lead + braking at the planned rate)
-            -- reaches the mark, brake in closed loop on the deceleration still needed to stop at the mark
-            local a_full = math.max(cfg("autopilot_min_decel_ms2", 0.03), s.decel / 0.7)
-            local need = (v * cfg("autopilot_brake_lead_s", 2) + v * v / (2 * a_full)) * 100
-            if not s.stopping and s.remaining <= math.max(s.tol * 0.3, math.min(need, 10000)) then
-                s.stopping = true
+            -- XZX-45: the dispatcher's hold point (switch that cannot be lined yet, or shared track another train has)
+            local rem_dest = auto and s.remaining or nil
+            local rem_hold = (s.hold_head and s.disp) and (s.hold_head - s.disp.head_off - s.along) or nil
+            local holding = rem_hold ~= nil and (rem_dest == nil or rem_hold < rem_dest)
+            local rem = holding and rem_hold or rem_dest
+            local kind = holding and "hold" or "dest"
+            if s.held and not holding then
+                -- the hold is gone: wait a moment (no bounce), then drive on (brake off and regulator up, rate-limited)
+                s.resume_t = (s.resume_t or 0) + dt
+                if s.resume_t < cfg("autopilot_resume_delay_s", 2) and s.v < 0.3 then
+                    s.phase = "holding"
+                    return
+                end
+                s.held, s.resume_t, s.stopping = false, 0, false
+                s.phase = "accelerating"
+                util.log("autopilot: hold cleared, driving on loco " .. tostring(s.id))
+            elseif holding then
+                s.resume_t = 0
             end
-            if s.stopping then
+            if s.stopping and s.stop_kind ~= kind then s.stopping = false end
+            s.rem_eff = rem
+            if s.held and holding then
+                -- standing at the hold point: regulator closed, brake on, reverser left as is
                 s.need_pull = false
-                s.phase = "braking"
-                if s.reg_w and s.reg_w > 0.005 then
+                s.phase = "holding"
+                s.reg_cmd, s.brake_cmd = 0, 1
+                if (s.reg_w or 0) > 0.005 then
                     local ok, why = write_all(s, "reg", 0)
                     if not ok then stop(s, why, "safe", "disengaged", false); return end
                 end
-                s.reg_cmd = 0
-                local rem_m = s.remaining / 100
-                local want
-                if s.remaining <= s.tol * 0.3 then
-                    want = 1
-                else
-                    local a_req = v * v / (2 * rem_m) + G * (s.grade_down or 0)
-                    want = clamp(a_req / a_full * 1.1, 0, 1)
-                end
-                -- slowed down too early (braking was stronger than planned): back to creeping toward the mark
-                if v < cfg("autopilot_creep_ms", 0.9) * 0.7 and s.remaining > s.tol and want < 0.3 then
-                    s.stopping = false
-                    s.stop_n = (s.stop_n or 0) + 1
-                    return
-                end
-                local b = s.brake_cmd or 0
-                if want > b then b = math.min(want, b + 0.6 * dt) else b = math.max(want, b - 0.3 * dt) end
-                if v < cfg("autopilot_stopped_ms", 0.15) then b = 1 end
-                -- learn the brake from the stop as well (what full brake does on the level, planned at 70%)
-                if (s.brake_cmd or 0) >= 0.3 and v > 0.5 and dt > 0 then
-                    local d = (-s.acc_last + G * (s.grade_down or 0)) / s.brake_cmd
-                    if d > 0 then
-                        s.decel = clamp(0.9 * s.decel + 0.1 * d * 0.7, cfg("autopilot_min_decel_ms2", 0.03), s.decel_max)
-                    end
-                end
-                if math.abs(b - (s.brake_w or 0)) >= 0.01 then
-                    local ok, why = write_all(s, "brake", b)
+                if (s.brake_w or 0) < 0.99 then
+                    local ok, why = write_all(s, "brake", 1)
                     if not ok then stop(s, why, "safe", "disengaged", false); return end
-                end
-                s.brake_cmd = b
-                if v < cfg("autopilot_stopped_ms", 0.15) then
-                    local over = -s.remaining
-                    if -over > s.tol and (s.retries or 0) < 3 then
-                        -- stopped short of the zone: let the brake off and creep up again
-                        s.retries = (s.retries or 0) + 1
-                        s.stopping = false
-                        util.log(string.format("autopilot: stopped %.1f m short, creeping on (try %d)", -over / 100, s.retries))
-                        return
-                    end
-                    local why = "at the destination"
-                    if over > s.tol then why = string.format("stopped %.0f m past the destination", over / 100) end
-                    if -over > s.tol then why = string.format("stopped %.0f m short of the destination", -over / 100) end
-                    stop(s, why, "arrived", "arrived", true)
                 end
                 return
             end
+            if rem ~= nil then
+                -- stopping: from the point where the stop distance (brake build-up lead + braking at the planned rate)
+                -- reaches the mark, brake in closed loop on the deceleration still needed to stop at the mark
+                local a_full = math.max(cfg("autopilot_min_decel_ms2", 0.03), s.decel / 0.7)
+                local need = (v * cfg("autopilot_brake_lead_s", 2) + v * v / (2 * a_full)) * 100
+                if not s.stopping and rem <= math.max(s.tol * 0.3, math.min(need, 10000)) then
+                    s.stopping = true
+                    s.stop_kind = kind
+                end
+                if s.stopping then
+                    s.need_pull = false
+                    s.phase = holding and "holding" or "braking"
+                    if s.reg_w and s.reg_w > 0.005 then
+                        local ok, why = write_all(s, "reg", 0)
+                        if not ok then stop(s, why, "safe", "disengaged", false); return end
+                    end
+                    s.reg_cmd = 0
+                    local rem_m = rem / 100
+                    local want
+                    if rem <= s.tol * 0.3 then
+                        want = 1
+                    else
+                        local a_req = v * v / (2 * rem_m) + G * (s.grade_down or 0)
+                        want = clamp(a_req / a_full * 1.1, 0, 1)
+                    end
+                    -- slowed down too early (braking was stronger than planned): back to creeping toward the mark
+                    if v < cfg("autopilot_creep_ms", 0.9) * 0.7 and rem > s.tol and want < 0.3 then
+                        s.stopping = false
+                        s.stop_n = (s.stop_n or 0) + 1
+                        return
+                    end
+                    local b = s.brake_cmd or 0
+                    if want > b then b = math.min(want, b + 0.6 * dt) else b = math.max(want, b - 0.3 * dt) end
+                    if v < cfg("autopilot_stopped_ms", 0.15) then b = 1 end
+                    -- learn the brake from the stop as well (what full brake does on the level, planned at 70%)
+                    if (s.brake_cmd or 0) >= 0.3 and v > 0.5 and dt > 0 then
+                        local d = (-s.acc_last + G * (s.grade_down or 0)) / s.brake_cmd
+                        if d > 0 then
+                            s.decel = clamp(0.9 * s.decel + 0.1 * d * 0.7, cfg("autopilot_min_decel_ms2", 0.03), s.decel_max)
+                        end
+                    end
+                    if math.abs(b - (s.brake_w or 0)) >= 0.01 then
+                        local ok, why = write_all(s, "brake", b)
+                        if not ok then stop(s, why, "safe", "disengaged", false); return end
+                    end
+                    s.brake_cmd = b
+                    if v < cfg("autopilot_stopped_ms", 0.15) then
+                        if holding then
+                            -- XZX-45: stopped for the hold: stand here until it clears (never creeps on by itself)
+                            s.held = true
+                            s.phase = "holding"
+                            util.log(string.format("autopilot: holding %.0f ft short of the hold point (%s) loco %s", math.max(0, rem) / 30.48,
+                                tostring(s.hold_why), tostring(s.id)))
+                            return
+                        end
+                        local over = -rem
+                        if -over > s.tol and (s.retries or 0) < 3 then
+                            -- stopped short of the zone: let the brake off and creep up again
+                            s.retries = (s.retries or 0) + 1
+                            s.stopping = false
+                            util.log(string.format("autopilot: stopped %.1f m short, creeping on (try %d)", -over / 100, s.retries))
+                            return
+                        end
+                        local why = "at the destination"
+                        if over > s.tol then why = string.format("stopped %.0f m past the destination", over / 100) end
+                        if -over > s.tol then why = string.format("stopped %.0f m short of the destination", -over / 100) end
+                        stop(s, why, "arrived", "arrived", true)
+                    end
+                    return
+                end
+            end
         end
 
+        ::after_route::
         local target = speed_target(s)
         s.v_target = target
         local err = target - v
@@ -939,6 +1079,182 @@ return function(config, util, ipc, export, mu)
         end
     end
 
+    -- XZX-45: ---- approach-time lining and shared-track priority (dispatch.lua) -----------------------------
+    -- commands.lua hands over the "switch" command's verified setter (host only); nothing is thrown without it.
+    function M.set_switcher(fn) switcher = fn end
+    -- The export hands over the car positions it already read ({id, x, y, v}) while a route needs them.
+    function M.wants_cars()
+        if not dispatch then return false end
+        if next(watches) ~= nil then return true end
+        for _, s in ipairs(each()) do if s.disp then return true end end
+        return false
+    end
+    local function seg_dist(px, py, ax, ay, bx, by)
+        local dx, dy = bx - ax, by - ay
+        local L2 = dx * dx + dy * dy
+        local t = 0
+        if L2 > 0 then t = clamp(((px - ax) * dx + (py - ay) * dy) / L2, 0, 1) end
+        local qx, qy = ax + dx * t, ay + dy * t
+        return math.sqrt((px - qx) ^ 2 + (py - qy) ^ 2)
+    end
+    -- Any car within autopilot_switch_clear_m of the switch footprint (toe to each leg end), widened by how far
+    -- the car can have moved since the export read it (speed x 1.5 s).
+    local function occupied(sw)
+        local fp = sw.fp
+        if not fp or #fp == 0 then return false end
+        local clear = cfg("autopilot_switch_clear_m", 10) * 100
+        for _, c in ipairs(cars_now) do
+            local r = clear + math.abs(c.v or 0) * 150
+            local hit = false
+            if #fp == 1 then
+                hit = math.sqrt((c.x - fp[1][1]) ^ 2 + (c.y - fp[1][2]) ^ 2) < r
+            else
+                for k = 2, #fp do
+                    if seg_dist(c.x, c.y, fp[1][1], fp[1][2], fp[k][1], fp[k][2]) < r then hit = true; break end
+                end
+            end
+            if hit then return true, "car " .. tostring(c.id) end
+        end
+        return false
+    end
+    local function car_by_id()
+        local m = {}
+        for _, c in ipairs(cars_now) do m[c.id] = c end
+        return m
+    end
+    -- a watched route: { key, r, disp, head_car, seq, head, seg, v, still_since, miss, off, parked }
+    local function watch_head(w, c)
+        local from, to = 1, w.r.n - 1
+        if w.seg then from, to = w.seg - 5, w.seg + 60 end
+        local along, lat, seg = project(w.r, c.x, c.y, from, to)
+        if along ~= nil and lat > cfg("autopilot_off_route_cm", 1500) and w.seg then
+            along, lat, seg = project(w.r, c.x, c.y, 1, w.r.n - 1)
+        end
+        return along, lat, seg
+    end
+    function M.on_cars(list)
+        cars_now = type(list) == "table" and list or {}
+        if next(watches) == nil then return end
+        local by = car_by_id()
+        for k, w in pairs(watches) do
+            local c = by[w.head_car]
+            if not c then
+                w.miss = (w.miss or 0) + 1
+                if w.miss >= 10 then watches[k] = nil; util.log("dispatch: stopped watching " .. k .. " (its cars are gone)") end
+            else
+                w.miss = 0
+                local along, lat, seg = watch_head(w, c)
+                if along == nil or lat > cfg("autopilot_off_route_cm", 1500) * 2 then
+                    w.off = (w.off or 0) + 1
+                    if w.off >= 5 then watches[k] = nil; util.log("dispatch: stopped watching " .. k .. " (the train left its route)") end
+                else
+                    w.off = 0
+                    w.head, w.seg = along, seg
+                    w.v = math.abs(c.v or 0)
+                    if w.v < 0.2 then w.still_since = w.still_since or clock else w.still_since = nil end
+                    -- the whole train has passed the end of its route: nothing left to watch
+                    if w.head - w.disp.train - cfg("autopilot_car_half_m", 7) * 100 > w.r.total then
+                        watches[k] = nil
+                        util.log("dispatch: " .. k .. " has passed the end of its route, no longer watched")
+                    end
+                end
+            end
+        end
+    end
+    -- A train whose autopilot ended is still standing on its route: watch it (claims only while it is on shared
+    -- track, so its reservation is released at once).
+    function to_watch(s)
+        if not dispatch or not s.disp or not s.route or not s.disp.head_car then return end
+        local d = s.disp
+        watches[key(s.id)] = { key = key(s.id), r = s.route, disp = d, head_car = d.head_car, seq = s.seq or 0,
+            head = (s.along or 0) + d.head_off, seg = s.seg, v = s.v or 0, parked = true, still_since = clock }
+    end
+    function watch_command(args)
+        if not dispatch then return false, "dispatch not loaded" end
+        local k = key(args.id)
+        if k == "" then return false, "no id" end
+        if session_for(args.id) then return true, "that train is on autopilot (its route is already known)" end
+        local r, why = make_route(args.points)
+        if not r then return false, why end
+        local d, why2 = dispatch.parse(args)
+        if why2 then return false, "route: " .. why2 end
+        if not d or #d.pieces == 0 then return false, "no track pieces on the route" end
+        d.head_car = d.head_car or k
+        d.line_ahead = false
+        r.stop_at = r.total
+        seq_n = seq_n + 1
+        -- position from the next export's car positions (until then the priority waits for it: io.pending)
+        local w = { key = k, r = r, disp = d, head_car = d.head_car, seq = seq_n, head = nil, v = 0 }
+        local c = car_by_id()[d.head_car]
+        if c then
+            local along, lat, seg = watch_head(w, c)
+            if along then w.head, w.seg = along, seg end
+            w.v = math.abs(c.v or 0)
+        end
+        watches[k] = w
+        return true, string.format("watching the route of %s (%d track pieces, not on autopilot: it is never held)", k, #d.pieces)
+    end
+    local function trains_view()
+        local list = {}
+        for _, s in ipairs(each()) do
+            if s.disp and s.along then
+                list[#list + 1] = { key = key(s.id), label = tostring(s.id), seq = s.seq or 0, head = s.along + s.disp.head_off,
+                    v = s.v or 0, decel = s.a_eff or s.decel, disp = s.disp, s = s }
+            end
+        end
+        local pending = false
+        for k, w in pairs(watches) do
+            if not w.head and not sessions[k] then pending = true end
+            if w.head and not sessions[k] then
+                list[#list + 1] = { key = k, label = k, seq = w.seq or 0, head = w.head, v = w.v or 0, disp = w.disp, manual = true,
+                    parked = w.parked, idle_s = w.still_since and (clock - w.still_since) or 0 }
+            end
+        end
+        table.sort(list, function(a, b) return a.seq < b.seq end)
+        return list, pending
+    end
+    local dispatch_io = {
+        read_state = function(id)
+            if export and export.switch_state then
+                local ok, v = pcall(export.switch_state, id)
+                if ok then return v end
+            end
+            return nil
+        end,
+        set_state = function(id, state)
+            if not switcher then return false, "no switch setter (not host?)" end
+            local ok, a, b = pcall(switcher, id, state)
+            if not ok then return false, tostring(a) end
+            return a, b
+        end,
+        occupied = occupied,
+        log = function(m) util.log(m) end,
+        event = function(ok, msg) pcall(ipc.ack, export.boot_id(), 0, "dispatch", ok, msg) end,
+        now = 0,
+    }
+    local function dispatch_step()
+        if not dispatch then return end
+        local list, pending = trains_view()
+        local any = false
+        for _, t in ipairs(list) do if not t.manual then any = true; break end end
+        for _, s in ipairs(each()) do s.hold_head, s.hold_why, s.hold_for = nil, nil, nil end
+        if not any then return end
+        dispatch_io.now = clock
+        dispatch_io.pending = pending
+        dispatch.tick(list, dispatch_io)
+        for _, t in ipairs(list) do
+            if t.s then t.s.hold_head, t.s.hold_why, t.s.hold_for = t.hold, t.hold_why, t.hold_for end
+        end
+    end
+    function M.dispatch_omap()
+        if not dispatch then return nil end
+        local ws = {}
+        for k, w in pairs(watches) do ws[#ws + 1] = util.omap({ { "id", k }, { "sig", w.disp.sig }, { "parked", w.parked == true } }) end
+        table.sort(ws, function(a, b) return tostring(a.kvs[1][2]) < tostring(b.kvs[1][2]) end)
+        return dispatch.omap({ { "watches", util.arr(ws) } })
+    end
+    function M.watch_count() local n = 0; for _ in pairs(watches) do n = n + 1 end; return n end
+
     -- dt in seconds since the last tick. Returns true when the session ended this tick (export right away).
     -- XZX-39: every engaged train, each in its own pcall (an error on one train stops only that one).
     function M.tick(dt)
@@ -947,6 +1263,17 @@ return function(config, util, ipc, export, mu)
         if dt <= 0 or dt > 2 then dt = cfg("autopilot_tick_ms", 200) / 1000 end
         local before = #order
         local ended = false
+        clock = clock + dt
+        -- XZX-45: hold points and just-in-time switch lining for every train with a route (own pcall: a dispatcher
+        -- error never stops a train; the trains then simply have no hold point this tick)
+        local okd, errd = pcall(dispatch_step)
+        if not okd then
+            util.log("dispatch error: " .. tostring(errd))
+            for _, s in ipairs(each()) do
+                -- fail safe: a train with a route holds where the last good tick left its hold (or stops)
+                if s.disp and not s.hold_head then s.hold_head, s.hold_why = (s.along or 0) + s.disp.head_off, "dispatch error: " .. tostring(errd) end
+            end
+        end
         for _, s in ipairs(each()) do
             if sessions[key(s.id)] == s then
                 local ok, err = pcall(step, s, dt)
@@ -968,11 +1295,15 @@ return function(config, util, ipc, export, mu)
 
     -- A new world: drop everything without touching the (gone) locos.
     function M.reset(reason)
-        for _, s in ipairs(each()) do stop(s, reason or "world changed", "none", "disengaged", false) end
+        for _, s in ipairs(each()) do stop(s, reason or "world changed", "none", "world", false) end
+        -- XZX-45: claims and watched routes belong to the old world
+        watches, cars_now = {}, {}
+        if dispatch then pcall(dispatch.release) end
     end
 
     -- for tests
     M._route = make_route
+    M._watches = function() return watches end
     M._project = project
     return M
 end

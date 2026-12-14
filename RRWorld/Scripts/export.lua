@@ -302,6 +302,10 @@ return function(config, util, ipc)
         if reverser == nil then reverser = util.read_number(obj, "ReverserInput") end
         local brake_v = brake and util.read_number(brake, "BrakeValue") or util.read_number(obj, "BrakeInput")
         local cf, cr = frame_link(obj, "CoupledCarFront"), frame_link(obj, "CoupledCarRear")
+        local speed = util.read_number(obj, "VelocityMetersPerSecond")
+        -- XZX-45: car positions for switch occupancy / watched routes (the values just read; no extra reads)
+        local cb = state.cars_build
+        if cb and x ~= nil and y ~= nil then cb[#cb + 1] = { id = id, x = x, y = y, v = speed } end
         local ftype = freight and freight_name(util.read_enum(freight, "CurrentTypeOfFreight")) or nil
         local fmax
         if S.fmax then
@@ -324,7 +328,7 @@ return function(config, util, ipc)
             { "loco", S.loco },
             { "x", x }, { "y", y }, { "z", z },
             { "yaw", yaw },
-            { "speed", util.read_number(obj, "VelocityMetersPerSecond") },
+            { "speed", speed },
             { "max_speed", S.max_speed },
             { "regulator", regulator },
             { "reverser", reverser },
@@ -628,6 +632,7 @@ return function(config, util, ipc)
             { "uncouple", config.allow_uncouple ~= false },
             { "autopilot", config.allow_autopilot ~= false },
             { "mu_sync", config.allow_mu_sync ~= false },
+            { "dispatch", config.allow_autopilot ~= false and config.autopilot_dispatch ~= false },   -- XZX-45
         })
     end
 
@@ -987,7 +992,19 @@ return function(config, util, ipc)
 
         t = os.clock()
         state.links_build = mu_mod and {} or nil
+        -- XZX-45: only while a train has a route on autopilot (or a watched route)
+        local want_cars = false
+        if autopilot_mod and autopilot_mod.wants_cars then
+            local okw, w = pcall(autopilot_mod.wants_cars)
+            want_cars = okw and w == true
+        end
+        state.cars_build = want_cars and {} or nil
         local frame_rows, frame_full = util.each(frames, export_frame, config.max_actors)
+        if state.cars_build then
+            local ok_c, err_c = pcall(autopilot_mod.on_cars, state.cars_build)
+            if not ok_c then util.log("dispatch cars error: " .. tostring(err_c)) end
+        end
+        state.cars_build = nil
         if mu_mod and state.links_build then
             -- (on a client the levers are the host's: MU sync runs on the host only, like engine_control)
             local ok_mu, err_mu = pcall(mu_mod.on_graph, looks_like_host(gm) and state.links_build or {})
@@ -1038,6 +1055,11 @@ return function(config, util, ipc)
             if key == "facilities" then root.kvs[i][2] = G.facilities end
             if key == "turntables" then root.kvs[i][2] = G.turntables end
         end
+        -- XZX-45: shared-track reservations and per-switch lining status (only while some route needs them)
+        if want_cars and autopilot_mod.dispatch_omap then
+            local ok_d, d = pcall(autopilot_mod.dispatch_omap)
+            if ok_d and d then root.kvs[#root.kvs + 1] = { "dispatch", d } end
+        end
         -- cost of the previous exports, so a live world.json shows what the exporter costs the game thread
         root.kvs[#root.kvs + 1] = { "perf", util.omap({
             { "export_ms", math.floor(state.last_ms * 10 + 0.5) / 10 },
@@ -1078,6 +1100,28 @@ return function(config, util, ipc)
 
     function M.set_mu(m)
         mu_mod = m
+    end
+
+    -- XZX-45: SwitchState of one switch, read live from the switch object the track pass found (one property
+    -- read; no FindAllOf). nil when the switch is unknown (not found yet, or gone).
+    local sw_index, sw_index_src = nil, nil
+    function M.switch_state(id)
+        local list = state.switch_objs
+        if not list then return nil end
+        if sw_index_src ~= list then
+            sw_index, sw_index_src = {}, list
+            for i = 1, #list do
+                local sid = util.id_of(list[i])
+                if sid then sw_index[sid:upper()] = list[i] end
+            end
+        end
+        local obj = sw_index[tostring(id or ""):upper()]
+        if not obj or not util.alive(obj) then return nil end
+        return util.read_number(obj, "SwitchState")
+    end
+    function M.switch_obj(id)
+        if M.switch_state(id) == nil then return nil end
+        return sw_index[tostring(id or ""):upper()]
     end
 
     function M.boot_id()

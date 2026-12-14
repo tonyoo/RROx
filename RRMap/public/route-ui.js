@@ -140,6 +140,7 @@
             host.redraw();
         }
         function removeRoute(rt) {
+            if (rt && rt.watchId) unwatch(rt);   // XZX-45: the game stops tracking this manual train
             var i = routes.indexOf(rt);
             if (i >= 0) routes.splice(i, 1);
             if (route === rt) route = routes.length ? routes[routes.length - 1] : null;
@@ -308,6 +309,88 @@
         }
 
         // ---- lining ----
+        // ---- XZX-45: approach-time lining and shared-track priority (world.dispatch, dispatch.js) ----
+        function Dsp() { return window.RailDispatch || null; }
+        function Ap() { return window.RailAutopilot || null; }
+        function idsArr(frameId) { return Object.keys(trainIdsOf(frameId)); }
+        function dispatchOn() { var f = host.features ? host.features() : {}; return !!(f && f.dispatch === true && Dsp()); }
+        function nameOf(id) {
+            var f = host.frameById(id);
+            if (!f) { for (var i = 0; i < routes.length; i++) if (trainIdsOf(routes[i].trainId)[String(id)]) { f = host.frameById(routes[i].trainId); break; } }
+            return f ? host.frameTitle(f) : String(id);
+        }
+        // The train's active autopilot entry (world.autopilot), or null.
+        function apActive(rt) {
+            if (!rt || !Ap()) return null;
+            var e = Ap().entryFor(host.getWorld(), idsArr(rt.trainId));
+            return e && e.active ? e : null;
+        }
+        // ... only when it drives this route (auto-stop, or cruise with a route): the one that lines as it approaches
+        function apRouted(rt) { var e = apActive(rt); return e && e.has_route ? e : null; }
+        function dEntry(rt) { return rt && Dsp() ? Dsp().trainEntry(host.getWorld(), idsArr(rt.trainId)) : null; }
+        function routeOfId(id) {
+            for (var i = 0; i < routes.length; i++) if (trainIdsOf(routes[i].trainId)[String(id)]) return routes[i];
+            var up = String(id).toUpperCase();
+            for (var j = 0; j < routes.length; j++) if (idsArr(routes[j].trainId).some(function (k) { return k.toUpperCase() === up; })) return routes[j];
+            return null;
+        }
+        function canSendDispatch() { return dispatchOn() && host.canCommand() && (role.local || role.role === "full"); }
+        // Red warnings: a train not on autopilot shares track with one that is. { routeKey: [text] }
+        function manualWarnings() {
+            if (!Dsp()) return {};
+            var infos = routes.filter(function (rt) { return rt.result && !rt.result.error; }).map(function (rt) {
+                return { key: rt.key, ids: idsArr(rt.trainId), name: trainLabel(rt), auto: !!apRouted(rt), result: rt.result };
+            });
+            if (!infos.some(function (i) { return i.auto; })) return {};
+            return Dsp().manualWarnings(infos, host.getWorld(), R);
+        }
+        function toggleAhead(rt) {
+            var e = apRouted(rt);
+            var why = lineWhy();
+            if (!e || why) { host.setHint(why || "The option works while this train's autopilot drives the route."); return; }
+            var want = !(e.line_ahead !== false);
+            var b = Dsp().buildLineAhead(e.id, want);
+            if (b.error) { host.setHint("Line switches as the train approaches: " + b.error); return; }
+            rt.lineAhead = want;
+            Promise.resolve(host.sendCommand("autopilot", b.args, { timeoutMs: 6000, onAck: function (ev) {
+                host.setHint("Line switches as the train approaches " + (want ? "on" : "off") + ": " + (ev ? (ev.ok ? "ok" : "refused") + (ev.msg ? " \u2014 " + ev.msg : "") : "no answer from the game"));
+                render();
+            } })).catch(function () {});
+        }
+        // Trains not on autopilot are reported to the game (watch) while an autopilot train drives a route, so it
+        // can hold short of them; rate limited (one command per route every 8 s at most).
+        var WATCH_EVERY_MS = 8000;
+        function unwatch(rt) {
+            var id = rt.watchId;
+            rt.watchId = null;
+            if (!id || !canSendDispatch()) return;
+            if (!Dsp().isWatched(host.getWorld(), id)) return;
+            Promise.resolve(host.sendCommand("autopilot", { action: "unwatch", id: id }, { timeoutMs: 6000 })).catch(function () {});
+        }
+        function syncWatches() {
+            if (!canSendDispatch()) return;
+            var w = host.getWorld();
+            var autos = Ap() ? Ap().activeAutopilots(w).filter(function (e) { return e.has_route; }) : [];
+            var now = Date.now();
+            routes.forEach(function (rt) {
+                var need = autos.length > 0 && rt.result && !rt.result.error && !rt.result.reversed && !apActive(rt);
+                if (!need) { if (rt.watchId) unwatch(rt); return; }
+                var ti = rt.train || trainInfo(rt);
+                if (!ti || !ti.consist) return;
+                var cars = ti.consist.cars.slice();
+                if (rt.flip) cars.reverse();
+                var b = Dsp().buildWatch({ route: rt, cars: cars, lead: ti.consist.lead });
+                if (b.error) return;
+                if (rt.watchId && rt.watchId !== b.args.id) unwatch(rt);
+                rt.watchId = b.args.id;
+                if (Dsp().isWatched(w, b.args.id, b.args.sig)) return;
+                if (rt.watchAt && now - rt.watchAt < WATCH_EVERY_MS) return;
+                rt.watchAt = now;
+                Promise.resolve(host.sendCommand("autopilot", b.args, { timeoutMs: 6000 })).catch(function () {});
+            });
+        }
+        setInterval(function () { try { syncWatches(); } catch (e) { /* next round */ } }, 2000);
+
         function lineWhy() {
             if (!role.local && role.role !== "full") return "View-only link: switch lining needs a full-control link.";
             if (!host.canCommand()) return "Switch commands work while you host a loaded world.";
@@ -435,6 +518,18 @@
                 w.style.borderLeftColor = o.rt.color;
                 panel.appendChild(w);
             });
+            // XZX-45: who has the shared track / who holds short, and trains that are not on autopilot
+            if (Dsp()) {
+                Dsp().sectionLines(host.getWorld(), idsArr(route.trainId), nameOf).forEach(function (l) {
+                    var n = el("p", "route-overlap ds-line " + l.cls, l.text);
+                    var hr = l.holder != null ? routeOfId(l.holder) : null;
+                    if (hr) n.style.borderLeftColor = hr.color;
+                    panel.appendChild(n);
+                });
+                (manualWarnings()[route.key] || []).forEach(function (t) {
+                    panel.appendChild(el("p", "route-overlap conflict ds-manual", t));
+                });
+            }
         }
 
         function render() {
@@ -485,13 +580,17 @@
                 plan ? plan.switches.length + " switch" + (plan.switches.length === 1 ? "" : "es") + " on route \u00b7 " + plan.aligned + " lined \u00b7 " + nMis + " against" : "");
             swBox.appendChild(title);
             if (plan && plan.conflicts.length) swBox.appendChild(el("div", "route-note missing", "Route uses a switch twice in different directions; line it as you go."));
+            var apR = apRouted(route);
+            var dsw = Dsp() && apR ? Dsp().switchStatus(dEntry(route)) : {};
             if (plan && plan.switches.length) {
                 var ul = el("ol", "route-sw-list");
                 plan.switches.forEach(function (s) {
                     var cls = (route.result.switches.filter(function (x) { return x.id === s.id; })[0] || {}).cls;
-                    var li = el("li", s.aligned ? "ok" : (s.unknown ? "unknown" : "bad"));
+                    var ds = dsw[String(s.cmdId != null ? s.cmdId : s.id).toUpperCase()] || null;
+                    var li = el("li", (s.aligned ? "ok" : (s.unknown ? "unknown" : "bad")) + (ds ? " ds-" + String(ds.status).replace(/\s+/g, "-") : ""));
                     li.textContent = legName(cls, s.required) + (s.facing ? " (facing)" : " (trailing)") +
-                        (s.aligned ? " \u2713" : " \u2190 now " + legName(cls, s.current));
+                        (s.aligned ? " \u2713" : " \u2190 now " + legName(cls, s.current)) +
+                        (ds ? " \u00b7 " + Dsp().statusText(ds) : "");
                     li.title = "Switch " + s.id + ": needs state " + s.required + ", now " + (s.current == null ? "unknown" : s.current);
                     li.addEventListener("click", function () { host.centerOn(s.x, s.y); });
                     ul.appendChild(li);
@@ -499,12 +598,30 @@
                 swBox.appendChild(ul);
             }
             panel.appendChild(swBox);
-            var acts = el("div", "actions");
             var why = lineWhy();
             var viewOnly = !role.local && role.role !== "full";
+            // XZX-45: "Line switches as the train approaches" (on by default; only while the autopilot drives this route)
+            var aheadOn = apR ? apR.line_ahead !== false : route.lineAhead !== false;
+            if (dispatchOn()) {
+                var opt = el("div", "actions route-ahead");
+                var ab = button(opt, "Line switches as the train approaches: " + (aheadOn ? "ON" : "OFF"), function () { toggleAhead(route); },
+                    { cls: "ap-toggle " + (aheadOn ? "on" : "off"), disabled: viewOnly || !apR || !!why,
+                      title: apR ? "The autopilot throws each switch only when the train is within its braking distance + 200 ft (at least 500 ft), never under a car, and holds short when it can't" : "Only for a train on autopilot that drives this route" });
+                ab.id = "route-ahead";
+                ab.setAttribute("aria-pressed", aheadOn ? "true" : "false");
+                panel.appendChild(opt);
+                if (!apR) panel.appendChild(el("p", "route-note small ds-note", apActive(route)
+                    ? "This train's cruise has no route; engage it again with this route shown to line as it approaches."
+                    : "Not on autopilot: lining as the train approaches needs Auto-stop (or Cruise) on this route. Use Line switches to line them now."));
+                var ht = apR && Dsp() ? Dsp().holdText(apR, nameOf) : "";
+                if (ht) panel.appendChild(el("p", "ap-badge hold ds-hold", ht));
+            }
+            var acts = el("div", "actions");
+            var aheadLines = !!(apR && aheadOn && dispatchOn());
             if (!viewOnly) {
                 var lb = button(acts, nMis ? "Line " + nMis + " switch" + (nMis === 1 ? "" : "es") : "All switches lined", lineSwitches,
-                    { cls: "primary", disabled: !nMis || !!why || (route.lining && !route.lining.finished), title: why || "Sends one switch command per misaligned switch, in route order, waiting for each ack" });
+                    { cls: "primary", disabled: !nMis || !!why || aheadLines || (route.lining && !route.lining.finished),
+                      title: why || (aheadLines ? "The autopilot lines these as the train approaches (turn that option off to line them all now)" : "Sends one switch command per misaligned switch, in route order, waiting for each ack") });
                 lb.id = "route-line";
             }
             button(acts, "Flip direction", function () { route.flip = !route.flip; route.lining = null; compute(true); render(); host.redraw(); },
@@ -705,6 +822,67 @@
                 prev = s;
             }
             ctx.restore();
+            drawReserved(ctx);
+        }
+        // XZX-45: track reserved for a train (world.dispatch.sections) in that train's route colour, dashed.
+        function drawReserved(ctx) {
+            var D = Dsp(), w = host.getWorld();
+            var secs = w && w.dispatch && Array.isArray(w.dispatch.sections) ? w.dispatch.sections : [];
+            if (!D || !secs.length) return;
+            ctx.save();
+            ctx.lineCap = "butt";
+            ctx.lineJoin = "round";
+            ctx.setLineDash([12, 7]);
+            secs.forEach(function (sec) {
+                if (!sec || sec.holder == null) return;
+                var hr = routeOfId(sec.holder);
+                var color = hr ? hr.color : "#ffb020";
+                var want = {};
+                (sec.pieces || []).forEach(function (p) { want[String(p).toUpperCase()] = true; });
+                routes.forEach(function (rt) {
+                    if (!rt.profile || !rt.result || rt.result.error) return;
+                    var pts = rt.profile.points, segs = rt.result.segments || [];
+                    var i0 = -1;
+                    for (var i = 0; i <= pts.length; i++) {
+                        var sg = i < pts.length ? segs[pts[i].seg] : null;
+                        var k = sg && sg.id != null ? String(sg.id).toUpperCase() : null;
+                        var hit = !!(k && want[k]);
+                        if (hit && i0 < 0) i0 = Math.max(0, i - 1);
+                        if (!hit && i0 >= 0) {
+                            ctx.strokeStyle = "rgba(8,14,20,0.9)"; ctx.lineWidth = 11; strokePts(ctx, pts, i0, i - 1);
+                            ctx.strokeStyle = color; ctx.lineWidth = 7; strokePts(ctx, pts, i0, i - 1);
+                            i0 = -1;
+                        }
+                    }
+                });
+            });
+            ctx.restore();
+        }
+        // XZX-45: hold-short marker (red bar across the track) where a held train will stop.
+        function drawHolds(ctx) {
+            routes.forEach(function (rt) {
+                if (!rt.profile || !rt.result || rt.result.error) return;
+                var e = apRouted(rt);
+                var de = dEntry(rt);
+                var hc = de && de.hold_cm != null ? Number(de.hold_cm) : (e && e.hold_cm != null ? Number(e.hold_cm) : null);
+                if (hc == null || !isFinite(hc) || !e) return;
+                var pts = rt.profile.points;
+                if (pts.length < 2) return;
+                var i = 1;
+                while (i < pts.length - 1 && pts[i].d < hc) i++;
+                var a = host.worldToScreen(pts[i - 1].x, pts[i - 1].y), b = host.worldToScreen(pts[i].x, pts[i].y);
+                var span = pts[i].d - pts[i - 1].d, t = span > 0 ? Math.max(0, Math.min(1, (hc - pts[i - 1].d) / span)) : 0;
+                var mx = a.sx + (b.sx - a.sx) * t, my = a.sy + (b.sy - a.sy) * t;
+                var dx = b.sx - a.sx, dy = b.sy - a.sy, dl = Math.hypot(dx, dy) || 1;
+                var nx = -dy / dl, ny = dx / dl;
+                ctx.lineCap = "round";
+                ctx.strokeStyle = "#0b1410"; ctx.lineWidth = 7;
+                ctx.beginPath(); ctx.moveTo(mx - nx * 12, my - ny * 12); ctx.lineTo(mx + nx * 12, my + ny * 12); ctx.stroke();
+                ctx.strokeStyle = "#ff4a4a"; ctx.lineWidth = 4;
+                ctx.beginPath(); ctx.moveTo(mx - nx * 12, my - ny * 12); ctx.lineTo(mx + nx * 12, my + ny * 12); ctx.stroke();
+                ctx.font = "bold 10px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+                ctx.fillStyle = "#ff4a4a"; ctx.fillText("HOLD", mx + nx * 15, my + ny * 15);
+            });
         }
         function drawMarks() {
             if (!routes.length) return;
@@ -763,6 +941,7 @@
                 ctx.strokeStyle = EXCEED_COLOR; ctx.lineWidth = 2;
                 ctx.beginPath(); ctx.arc(d.sx, d.sy, 8, 0, Math.PI * 2); ctx.stroke();
             }
+            drawHolds(ctx);   // XZX-45
             ctx.restore();
         }
 
@@ -799,7 +978,11 @@
             clearAll: clearAll,
             overlaps: function (rt) { return overlapsOf(rt || route); },
             lineSwitches: lineSwitches,
-            render: render
+            render: render,
+            // XZX-45
+            routeForTrain: routeFor,
+            manualWarnings: manualWarnings,
+            syncWatches: syncWatches
         };
     }
 

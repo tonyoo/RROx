@@ -87,12 +87,20 @@
     //   loco: the frame that will drive          targetMs: m/s          tolCm: stop zone (default 300)
     // The polyline runs from the loco along its own train to the routed end, then along the route. The loco has
     // to travel (total - chain) for the routed end to reach the destination: that is stop_cm.
+    // XZX-45: RailDispatch (dispatch.js) builds the route part with switches and track pieces; looked up when used
+    // (dispatch.js itself uses this file).
+    function Dsp() {
+        if (root && root.RailDispatch) return root.RailDispatch;
+        return typeof require === "function" ? require("./dispatch.js") : null;
+    }
+    //   o.dispatch: RRWorld has XZX-45 (features.dispatch): send the switches and pieces too
+    //   o.lineAhead: the autopilot lines the switches as the train approaches (then misaligned switches are fine)
     function buildAutoStop(o) {
         var route = o.route, cars = o.cars || [], loco = o.loco;
         if (!route || !route.result || route.result.error) return { error: "trace a route first" };
         if (route.result.reversed) return { error: "the route starts by backing up; use Flip direction so it heads out from the end that leads" };
         var warn = misalignedWarning(route.plan);
-        if (warn) return { error: warn };
+        if (warn && !(o.dispatch && o.lineAhead !== false)) return { error: warn };
         if (route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
         var prof = route.profile && route.profile.points;
         if (!prof || prof.length < 2) return { error: "route profile not ready" };
@@ -115,6 +123,15 @@
         if (!(stop > 0)) return { error: "already at the destination" };
         var target = num(o.targetMs);
         if (target == null || target < 0.5) return { error: "set a target speed first" };
+        var rb = null;
+        if (o.dispatch && Dsp()) {
+            rb = Dsp().buildRoute({ route: route, cars: cars, loco: loco, lineAhead: o.lineAhead !== false, extraBytes: 260, maxPoints: o.maxPoints });
+            if (rb.error) return { error: rb.error };
+            chainLen = rb.chainCm;
+            total = rb.totalCm;
+            stop = total - chainLen;
+            if (!(stop > 0)) return { error: "already at the destination" };
+        }
         var trainKg = 0;
         cars.forEach(function (c) { trainKg += frameMass(c); });
         var locoKg = frameMass(loco);
@@ -128,15 +145,29 @@
         if (trainKg > 0) args.train_mass_kg = Math.round(trainKg);
         if (locoKg > 0) args.loco_mass_kg = Math.round(locoKg);
         if (typeof o.holdPressure === "boolean") args.hold_pressure = o.holdPressure;   // XZX-44
-        return { args: args, chainCm: chainLen, stopCm: stop, simplifyCm: fit.tol, bytes: JSON.stringify(args).length };
+        if (rb) {
+            // XZX-45: the polyline and the route's switches / pieces from dispatch.js
+            Object.keys(rb.args).forEach(function (k) { args[k] = rb.args[k]; });
+            args.stop_cm = Math.round(stop);
+        }
+        return { args: args, chainCm: chainLen, stopCm: stop, simplifyCm: rb ? rb.simplifyCm : fit.tol, bytes: JSON.stringify(args).length,
+            switches: rb ? rb.args.switches.length : 0 };
     }
 
-    function buildCruise(locoId, targetMs, holdPressure) {
+    // XZX-45: withRoute = { route, cars, loco, lineAhead } sends the train's route along (cruise then lines the
+    // switches as it approaches them and holds short for shared track; it does not stop at the end of the route).
+    function buildCruise(locoId, targetMs, holdPressure, withRoute) {
         var t = num(targetMs);
         if (!locoId) return { error: "no locomotive" };
         if (t == null || t < 0.5) return { error: "set a target speed first" };
         var args = { action: "engage", id: String(locoId), mode: "cruise", target_ms: Math.round(t * 100) / 100 };
         if (typeof holdPressure === "boolean") args.hold_pressure = holdPressure;   // XZX-44
+        if (withRoute && Dsp()) {
+            var rb = Dsp().buildRoute({ route: withRoute.route, cars: withRoute.cars, loco: withRoute.loco, lineAhead: withRoute.lineAhead !== false, extraBytes: 200 });
+            if (rb.error) return { error: rb.error };
+            Object.keys(rb.args).forEach(function (k) { args[k] = rb.args[k]; });
+            return { args: args, route: true, switches: rb.args.switches.length };
+        }
         return { args: args };
     }
 
@@ -184,7 +215,7 @@
 
     // Badge text for world.autopilot as it concerns one loco (or any loco when id is omitted).
     //   -> { active, text, cls } ; cls: "on" | "arrived" | "off" | "stopped"
-    function statusFor(ap, id, nowSec) {
+    function statusFor(ap, id, nowSec, nameOf) {
         if (!ap || (!ap.active && !ap.phase)) return { active: false, text: "Autopilot off", cls: "off" };
         var want = id ? String(id).toUpperCase() : "";
         var mine = !id || !ap.id || String(ap.id).toUpperCase() === want ||
@@ -199,8 +230,10 @@
             if (ap.target_ms != null) parts.push(Math.round(msToMph(ap.target_ms)) + " mph");
             if (ap.mode === "auto_stop" && ap.remaining_cm != null) parts.push(fmtFeet(Math.max(0, ap.remaining_cm)) + " to go");
             if (ap.loco_count > 1) parts.push(ap.loco_count + " locos");   // XZX-37: MU train driven as one
-            parts.push(ap.phase || "");
-            return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : "on" };
+            // XZX-45: a held train says why ("Holding short for Loco 12")
+            var held = (ap.phase === "holding" || ap.holding_for || ap.hold_reason) && Dsp() ? Dsp().holdText(ap, nameOf) : "";
+            parts.push(held || ap.phase || "");
+            return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : (held ? "hold" : "on"), holding: !!held };
         }
         var ago = nowSec && ap.ended ? nowSec - ap.ended : 0;
         var reason = ap.reason ? " \u2014 " + ap.reason : "";
@@ -253,11 +286,11 @@
         return ended;
     }
     // Badge for one loco when several trains may be on autopilot: only that train's own autopilot counts.
-    function statusForWorld(world, ids, nowSec) {
+    function statusForWorld(world, ids, nowSec, nameOf) {
         var e = entryFor(world, ids);
         var n = activeAutopilots(world).length;
         if (!e) return { active: false, text: "Autopilot off", cls: "off", others: n };
-        var st = statusFor(e, null, nowSec);
+        var st = statusFor(e, null, nowSec, nameOf);
         st.entry = e;
         st.others = n - (e.active ? 1 : 0);
         return st;

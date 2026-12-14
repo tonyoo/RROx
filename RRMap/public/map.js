@@ -4238,7 +4238,9 @@
     // ---- XZX-36: cruise control / auto-stop (status from the live world.autopilot block)
     var autopilotUI = window.RailAutopilotUI ? window.RailAutopilotUI.create({
         getWorld: function () { return world; }, frameById: frameById, consistOf: consistOf, frameTitle: frameTitle,
-        sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint
+        sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint,
+        // XZX-45: the route shown for a train (cruise sends it so switches are lined as the train approaches)
+        routeForTrain: function (id) { return routeUI && routeUI.routeForTrain ? routeUI.routeForTrain(id) : null; }
     }) : null;
     P.autopilot = autopilotUI;
     // ---- XZX-37: MU sync box (public/mu.js + public/mu-ui.js), from the live world.mu block
