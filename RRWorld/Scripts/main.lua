@@ -69,7 +69,12 @@ local ok_boot, boot_err = pcall(function()
     local dispatch = nil
     local ok_d, d_or_err = pcall(function() return load_sibling("dispatch")(config, util) end)
     if ok_d then dispatch = d_or_err else log("dispatch unavailable: " .. tostring(d_or_err)) end
-    local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu, dispatch)
+    -- XZX-48: slow down for sharp curves. Optional: a missing curve.lua only turns the feature off.
+    local curve = nil
+    local ok_c, c_or_err = pcall(function() return load_sibling("curve")(config) end)
+    if ok_c then curve = c_or_err else log("curve slowdown unavailable: " .. tostring(c_or_err)) end
+    if export.set_curve then export.set_curve(curve) end
+    local autopilot = load_sibling("autopilot")(config, util, ipc, export, mu, dispatch, curve)
     if export.set_autopilot then export.set_autopilot(autopilot) end
     if mu then mu.set_autopilot(autopilot) end
     -- XZX-47: autofire (firebox fed from the tender while the autopilot drives and nobody is aboard). Optional: a

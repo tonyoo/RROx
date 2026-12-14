@@ -740,6 +740,7 @@ return function(config, util, ipc)
     end
 
     local autofire_on = false   -- XZX-47: autofire.lua loaded (main.lua set_autofire)
+    local curve_on = false      -- XZX-48: curve.lua loaded (main.lua set_curve)
     local function features()
         return util.omap({
             { "switches", true },
@@ -761,6 +762,7 @@ return function(config, util, ipc)
             { "loaders", true },   -- XZX-46: cars carry loadable / caps, cranes carry yaw / working / load_cap
             { "fill_water", config.allow_fill_water ~= false },   -- XZX-47
             { "autofire", autofire_on and config.autofire ~= false or false },   -- XZX-47
+            { "curve", config.allow_autopilot ~= false and curve_on or false },   -- XZX-48: curve slowdown (curve.lua)
         })
     end
 
@@ -1230,6 +1232,7 @@ return function(config, util, ipc)
     end
 
     function M.set_autofire(af) autofire_on = af ~= nil end
+    function M.set_curve(c) curve_on = c ~= nil end   -- XZX-48
 
     function M.set_mu(m)
         mu_mod = m

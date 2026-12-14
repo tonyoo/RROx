@@ -9,6 +9,9 @@
     var A = window.RailAutopilot;
     var KEY = "raillink.autopilot.mph";
     var KEY_HOLD = "raillink.autopilot.holdPressure";   // XZX-44: "off" = engage with the cutoff hold off
+    var KEY_CURVE = "raillink.autopilot.curve";         // XZX-48: "off" = engage without slowing for sharp curves
+    var AHEAD_EVERY_MS = 3000;     // XZX-48: rebuild the curve profile of a cruise with no route at most this often
+    var AHEAD_MOVE_CM = 40000;     // ... and resend it once the loco is 400 m from where it was built
 
     function el(tag, cls, text) {
         var n = document.createElement(tag);
@@ -54,6 +57,15 @@
         function storeHold(on) {
             try { localStorage.setItem(KEY_HOLD, on ? "on" : "off"); } catch (e) { /* private mode */ }
         }
+        // XZX-48: slow for sharp curves on the next engage (on unless switched off)
+        function storedCurve() {
+            var v = window.localStorage ? localStorage.getItem(KEY_CURVE) : null;
+            return v !== "off";
+        }
+        function storeCurve(on) {
+            try { localStorage.setItem(KEY_CURVE, on ? "on" : "off"); } catch (e) { /* private mode */ }
+        }
+        function curveOn() { var f = host.features ? host.features() : {}; return !!(f && f.curve === true && window.RailCurve); }
         function frameIsSteam(id) {
             var f = host.frameById ? host.frameById(id) : null;
             return A.isSteam(f);
@@ -89,7 +101,7 @@
             var b = el("div", "ap-badge off", "");
             b.setAttribute("role", "status");
             parent.appendChild(b);
-            var entry = { node: b, id: id, dis: null, why: "", steam: null, hold: null, holdPending: null };
+            var entry = { node: b, id: id, dis: null, why: "", steam: null, hold: null, holdPending: null, curve: null, curvePending: null };
             // XZX-44: "Cutoff NN% · Boiler NN psi (of MM)" under the badge while this train's autopilot reports it
             var sl = el("div", "ap-steam", "");
             sl.hidden = true;
@@ -129,6 +141,52 @@
                 entry.hold.disabled = !!entry.why;
                 entry.hold.setAttribute("aria-pressed", on ? "true" : "false");
             }
+            if (entry.curve) {
+                var con = curveState(entry, st);
+                var clbl = A.curveLabel(con);
+                if (entry.curve.textContent !== clbl) entry.curve.textContent = clbl;
+                var ccls = "ap-toggle " + (con ? "on" : "off");
+                if (entry.curve.className !== ccls) entry.curve.className = ccls;
+                entry.curve.disabled = !!entry.why;
+                entry.curve.setAttribute("aria-pressed", con ? "true" : "false");
+            }
+        }
+        // XZX-48: the curve switch: the running train's own setting, else the preference for the next engage
+        function curveState(entry, st) {
+            var e = st && st.active ? st.entry : null;
+            if (e && typeof e.curve_slowdown === "boolean") {
+                if (entry.curvePending !== null && (e.curve_slowdown === entry.curvePending || Date.now() > entry.curveUntil)) entry.curvePending = null;
+                return entry.curvePending !== null ? entry.curvePending : e.curve_slowdown;
+            }
+            entry.curvePending = null;
+            return storedCurve();
+        }
+        function toggleCurve(entry) {
+            if (entry.why) { host.setHint(entry.why); return; }
+            var st = A.statusForWorld(world(), entry.id, nowSec());
+            var want = !curveState(entry, st);
+            storeCurve(want);
+            var e = st.active ? st.entry : null;
+            if (e && typeof e.curve_slowdown === "boolean") {
+                var built = A.buildCurveSlowdown(e.id, want);
+                if (built.error) { host.setHint("Slow for sharp curves: " + built.error); return; }
+                entry.curvePending = want;
+                entry.curveUntil = Date.now() + 6000;
+                send(built.args, "Slow for sharp curves " + (want ? "on" : "off"));
+            } else {
+                host.setHint("Slow for sharp curves " + (want ? "on" : "off") + " for the next cruise / auto-stop.");
+            }
+            paint(entry);
+        }
+        function curveSwitch(parent, entry) {
+            if (!curveOn()) return null;
+            var row = el("div", "actions ap-curve");
+            var b = button(row, A.curveLabel(storedCurve()), function () { toggleCurve(entry); },
+                { cls: "ap-toggle", title: "Brake before sharp curves so the train enters them at sqrt(1.0 m/s² × radius) (100 m radius: 22 mph, 50 m: 16 mph, never under 5 mph; curves wider than 300 m are ignored) and hold that speed until the last car has left the curve." });
+            entry.curve = b;
+            parent.appendChild(row);
+            paint(entry);
+            return b;
         }
         // ON/OFF shown on the switch: the running train's own setting, else the preference for the next engage.
         function holdState(entry, st) {
@@ -167,7 +225,45 @@
             paint(entry);
             return b;
         }
+        // ---- XZX-48: curve profile for a cruise with no route (the track around the loco, from this page) ----
+        // Sent when RRWorld has no profile for the train (none yet, or it left the last one), when the loco is 400 m
+        // from where the last one was built, or when a switch on it changed. Several open pages may each send.
+        var ahead = {};   // loco id -> { t, sig, at: {x, y}, sw: [{ id, state }], pending }
+        function aheadTick() {
+            if (!curveOn() || !A.canControl(role) || !host.canCommand() || !host.trackContext) return;
+            var w = world(), now = Date.now();
+            A.activeAutopilots(w).forEach(function (e) {
+                var id = String(e.id).toUpperCase();
+                if (e.mode !== "cruise" || e.has_route || e.curve_slowdown === false) { delete ahead[id]; return; }
+                var a = ahead[id] || (ahead[id] = { t: 0, sig: null, at: null, sw: null, pending: false });
+                if (a.pending || now - a.t < AHEAD_EVERY_MS) return;
+                var f = host.frameById ? host.frameById(e.id) : null;
+                if (!f || f.x == null) return;
+                var tc = host.trackContext();
+                if (!tc) return;
+                var have = typeof e.curve_ahead_sig === "string" && e.curve_ahead_sig !== "";
+                var moved = !a.at || Math.hypot(f.x - a.at.x, f.y - a.at.y) > AHEAD_MOVE_CM;
+                var swChanged = !!(a.sw && a.sw.some(function (s) { return tc.stateOf(s.id) !== s.state; }));
+                if (have && !moved && !swChanged) return;
+                a.t = now;
+                var c = host.consistOf ? host.consistOf(f) : null;
+                var b = A.buildCurveAhead(e.id, { graph: tc.graph, stateOf: tc.stateOf, loco: f, cars: c && c.cars ? c.cars : [f] });
+                if (b.error) return;
+                // quiet: no ack slot (a command you just clicked keeps its answer), no hint; RRWorld's
+                // curve_ahead_sig in world.json says whether it took the profile
+                a.sig = b.sig; a.at = { x: f.x, y: f.y }; a.sw = b.switches;
+                a.t = now + AHEAD_EVERY_MS;   // next look in ~6 s
+                a.pending = true;
+                Promise.resolve(host.sendCommand("autopilot", b.args, { quiet: true }))
+                    .then(function (res) { a.pending = false; if (!res) a.t = Date.now() + 7000; })
+                    .catch(function () { a.pending = false; a.t = Date.now() + 7000; });
+            });
+            Object.keys(ahead).forEach(function (id) {
+                if (!A.activeAutopilots(w).some(function (e) { return String(e.id).toUpperCase() === id; })) delete ahead[id];
+            });
+        }
         function refresh() {
+            try { aheadTick(); } catch (err) { /* never break the badges */ }
             badges = badges.filter(function (b) { return document.body.contains(b.node); });
             badges.forEach(paint);
             multis = multis.filter(function (m) { return document.body.contains(m.node); });
@@ -272,9 +368,10 @@
                 var hp = A.isSteam(item) ? storedHold() : undefined;
                 // XZX-45: with a route shown for this train, cruise lines its switches as it approaches and holds short
                 var ro = dispatchOn() ? routeOf(item.id) : null, note = "";
-                var b = ro ? A.buildCruise(item.id, A.mphToMs(mph), hp, { route: ro.route, cars: ro.cars, loco: item, lineAhead: ro.route.lineAhead !== false }) : null;
+                var co = curveOn() ? { curveSlowdown: storedCurve() } : null;   // XZX-48
+                var b = ro ? A.buildCruise(item.id, A.mphToMs(mph), hp, { route: ro.route, cars: ro.cars, loco: item, lineAhead: ro.route.lineAhead !== false, curve: curveOn() }, co) : null;
                 if (b && b.error) { note = " (route not sent: " + b.error + ")"; b = null; }
-                if (!b) b = A.buildCruise(item.id, A.mphToMs(mph), hp);
+                if (!b) b = A.buildCruise(item.id, A.mphToMs(mph), hp, null, co);
                 if (b.error) { host.setHint("Cruise: " + b.error); return; }
                 send(b.args, "Cruise " + mph + " mph" + (b.route ? " on the route (" + b.switches + " switch" + (b.switches === 1 ? "" : "es") + ")" : "") + note);
             }, { cls: "primary", disabled: !!why || !item.loco,
@@ -284,6 +381,7 @@
             entry.why = why;
             box.appendChild(acts);
             if (A.isSteam(item)) holdSwitch(box, entry);
+            curveSwitch(box, entry);   // XZX-48
             if (why) box.appendChild(el("p", "note small", why));
         }
 
@@ -319,7 +417,8 @@
             var b1 = button(acts, "Auto-stop at destination (" + mph + " mph)", function () {
                 var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph()),
                     holdPressure: A.isSteam(loco) ? storedHold() : undefined,
-                    dispatch: dispatchOn(), lineAhead: route.lineAhead !== false });   // XZX-45
+                    dispatch: dispatchOn(), lineAhead: route.lineAhead !== false,   // XZX-45
+                    curve: curveOn(), curveSlowdown: curveOn() ? storedCurve() : undefined });   // XZX-48
                 if (built.error) { host.setHint("Auto-stop: " + built.error); return; }
                 send(built.args, "Auto-stop (" + A.fmtFeet(built.stopCm) + (built.switches ? ", " + built.switches + " switch" + (built.switches === 1 ? "" : "es") + " lined as it approaches" : "") + ")");
             }, { cls: "primary", disabled: !!blocked,
@@ -328,6 +427,7 @@
             if (st.active) button(acts, "Disengage", function () { disengage(loco.id); });
             box.appendChild(acts);
             if (loco && A.isSteam(loco)) { rentry.why = why; holdSwitch(box, rentry); }
+            if (loco) { rentry.why = why; curveSwitch(box, rentry); }   // XZX-48
             if (blocked && !warn) box.appendChild(el("p", "route-note", blocked));
             box.appendChild(el("p", "route-note", ahead
                 ? "Top speed is the cruise target from the loco panel. Set the reverser, then engage; switches are lined as the train approaches."

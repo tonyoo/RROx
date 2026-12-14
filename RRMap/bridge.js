@@ -19,6 +19,8 @@ const AP_MAX_MS = 25;
 const AP_MAX_SWITCHES = 200;
 const AP_MAX_PIECES = 600;
 const AP_MAX_CM = 1e8;
+// XZX-48: sharp curves on a route / around a cruising loco: [[a_cm, b_cm, r_cm], ...]
+const AP_MAX_CURVES = 400;
 
 function finiteCm(v, what) {
     const n = Number(v);
@@ -76,6 +78,16 @@ function routeExtras(args, out, hexId) {
     return out;
 }
 
+// XZX-48: curve rows [[a_cm, b_cm, r_cm]] (a <= b, radius > 0)
+function curveRows(rows) {
+    if (!Array.isArray(rows) || rows.length > AP_MAX_CURVES) throw new Error("bad curve rows (max " + AP_MAX_CURVES + ")");
+    return rows.map(function (e) {
+        if (!Array.isArray(e) || e.length !== 3) throw new Error("bad curve row");
+        const a = finiteCm(e[0], "curve row"), b = finiteCm(e[1], "curve row"), r = finiteCm(e[2], "curve row");
+        if (b < a || r <= 0) throw new Error("bad curve row");
+        return [a, b, r];
+    });
+}
 function autopilotArgs(args, hexId) {
     const action = String(args.action || "");
     if (action === "disengage") {
@@ -96,6 +108,23 @@ function autopilotArgs(args, hexId) {
         if (typeof args.enabled !== "boolean") throw new Error("bad autopilot enabled");
         return { action: "line_ahead", id: hexId(args.id), enabled: args.enabled };
     }
+    // XZX-48: curve slowdown on / off for one running train; the track around a cruising loco with no route
+    if (action === "curve_slowdown") {
+        if (typeof args.enabled !== "boolean") throw new Error("bad autopilot enabled");
+        return { action: "curve_slowdown", id: hexId(args.id), enabled: args.enabled };
+    }
+    if (action === "curve_ahead") {
+        const c = { action: "curve_ahead", id: hexId(args.id), points: routePoints(args.points), curve: curveRows(args.curve) };
+        if (!Array.isArray(args.ext) || args.ext.length !== 2) throw new Error("bad curve extent");
+        const lo = finiteCm(args.ext[0], "curve extent"), hi = finiteCm(args.ext[1], "curve extent");
+        if (lo > hi || Math.abs(lo) > 1e7 || Math.abs(hi) > 1e7) throw new Error("bad curve extent");
+        c.ext = [lo, hi];
+        if (args.sig != null) {
+            if (typeof args.sig !== "string" || !/^[0-9A-Za-z_-]{1,64}$/.test(args.sig)) throw new Error("bad sig");
+            c.sig = args.sig;
+        }
+        return c;
+    }
     // XZX-45: the route of a train that is not on autopilot, so shared-track priority knows where it is going
     if (action === "watch") {
         const w = { action: "watch", id: hexId(args.id), points: routePoints(args.points) };
@@ -115,6 +144,12 @@ function autopilotArgs(args, hexId) {
         if (typeof args.hold_pressure !== "boolean") throw new Error("bad hold_pressure");
         out.hold_pressure = args.hold_pressure;
     }
+    // XZX-48: slow for sharp curves on this run (RRWorld default: config.autopilot_curve_slowdown); a route's curves
+    if (args.curve_slowdown != null) {
+        if (typeof args.curve_slowdown !== "boolean") throw new Error("bad curve_slowdown");
+        out.curve_slowdown = args.curve_slowdown;
+    }
+    if (args.curve != null && args.points != null) out.curve = curveRows(args.curve);
     // XZX-45: cruise may carry the train's route too (lining as it approaches, shared-track priority)
     if (mode === "cruise" && args.points != null) {
         out.points = routePoints(args.points);

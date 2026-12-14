@@ -61,7 +61,7 @@ cp "$HERE/LICENSES/"* "$STAGE/app/LICENSES/"
 cp "$B/node/node-$NODE_VER-win-x64/LICENSE" "$STAGE/app/LICENSES/Node.js-LICENSE.txt"
 
 echo "== RRWorld (repo defaults: allow_rescue_car = false)"
-cp "$ROOT/RRWorld/Scripts/"{main,util,ipc,export,commands,config,autopilot,mu,dispatch,autofire}.lua "$STAGE/mod/RRWorld/Scripts/"
+cp "$ROOT/RRWorld/Scripts/"{main,util,ipc,export,commands,config,autopilot,mu,dispatch,autofire,curve}.lua "$STAGE/mod/RRWorld/Scripts/"
 grep -q "allow_rescue_car = false" "$STAGE/mod/RRWorld/Scripts/config.lua"
 
 echo "== UE4SS v4.0.0 (pinned)"

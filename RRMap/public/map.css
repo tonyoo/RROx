@@ -585,6 +585,7 @@ body.route-picking #map { cursor: crosshair; }
 
 /* XZX-45: approach-time switch lining and shared-track priority */
 .ap-badge.hold { background: rgba(255, 74, 74, 0.18); color: #ff9c8c; }
+.ap-badge.curve { background: rgba(255, 210, 63, 0.2); color: #ffe07a; }   /* XZX-48 */
 .route-ahead { margin-top: 6px; }
 .route-ahead button.ap-toggle.on { border-color: #3fc1ff; color: #8fdcff; }
 .route-ahead button.ap-toggle.off { opacity: 0.85; }

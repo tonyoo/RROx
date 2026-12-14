@@ -125,7 +125,8 @@
         if (target == null || target < 0.5) return { error: "set a target speed first" };
         var rb = null;
         if (o.dispatch && Dsp()) {
-            rb = Dsp().buildRoute({ route: route, cars: cars, loco: loco, lineAhead: o.lineAhead !== false, extraBytes: 260, maxPoints: o.maxPoints });
+            rb = Dsp().buildRoute({ route: route, cars: cars, loco: loco, lineAhead: o.lineAhead !== false, extraBytes: 260, maxPoints: o.maxPoints,
+                curve: o.curve !== false });
             if (rb.error) return { error: rb.error };
             chainLen = rb.chainCm;
             total = rb.totalCm;
@@ -145,6 +146,16 @@
         if (trainKg > 0) args.train_mass_kg = Math.round(trainKg);
         if (locoKg > 0) args.loco_mass_kg = Math.round(locoKg);
         if (typeof o.holdPressure === "boolean") args.hold_pressure = o.holdPressure;   // XZX-44
+        if (typeof o.curveSlowdown === "boolean") args.curve_slowdown = o.curveSlowdown;   // XZX-48
+        if (!rb && o.curve !== false && route.curve && route.curve.segments && route.curve.segments.length && Crv()) {
+            // XZX-48 without dispatch.js: profile distance -> along this polyline, scaled (the fit keeps the length)
+            var plen = route.curve.length || prof[prof.length - 1].d || 1, k = (total - chainLen) / plen;
+            args.curve = Crv().rows(route.curve.segments, function (d) { return chainLen + d * k; });
+            var tcm = 0;
+            for (var q = 1; q < cars.length; q++) if (cars[q].x != null && cars[q - 1].x != null) tcm += Math.hypot(cars[q].x - cars[q - 1].x, cars[q].y - cars[q - 1].y);
+            args.head_cm = Math.round(chainLen);
+            args.train_cm = Math.round(tcm);
+        }
         if (rb) {
             // XZX-45: the polyline and the route's switches / pieces from dispatch.js
             Object.keys(rb.args).forEach(function (k) { args[k] = rb.args[k]; });
@@ -156,14 +167,17 @@
 
     // XZX-45: withRoute = { route, cars, loco, lineAhead } sends the train's route along (cruise then lines the
     // switches as it approaches them and holds short for shared track; it does not stop at the end of the route).
-    function buildCruise(locoId, targetMs, holdPressure, withRoute) {
+    // XZX-48: opts.curveSlowdown (boolean) = slow for sharp curves on this run
+    function buildCruise(locoId, targetMs, holdPressure, withRoute, opts) {
         var t = num(targetMs);
         if (!locoId) return { error: "no locomotive" };
         if (t == null || t < 0.5) return { error: "set a target speed first" };
         var args = { action: "engage", id: String(locoId), mode: "cruise", target_ms: Math.round(t * 100) / 100 };
         if (typeof holdPressure === "boolean") args.hold_pressure = holdPressure;   // XZX-44
+        if (opts && typeof opts.curveSlowdown === "boolean") args.curve_slowdown = opts.curveSlowdown;   // XZX-48
         if (withRoute && Dsp()) {
-            var rb = Dsp().buildRoute({ route: withRoute.route, cars: withRoute.cars, loco: withRoute.loco, lineAhead: withRoute.lineAhead !== false, extraBytes: 200 });
+            var rb = Dsp().buildRoute({ route: withRoute.route, cars: withRoute.cars, loco: withRoute.loco, lineAhead: withRoute.lineAhead !== false, extraBytes: 200,
+                curve: withRoute.curve !== false });   // XZX-48
             if (rb.error) return { error: rb.error };
             Object.keys(rb.args).forEach(function (k) { args[k] = rb.args[k]; });
             return { args: args, route: true, switches: rb.args.switches.length };
@@ -221,6 +235,36 @@
     }
     function holdLabel(on) { return "Hold pressure (cutoff): " + (on ? "ON" : "OFF"); }
 
+    // ---- XZX-48: slow down for sharp curves ----
+    function Crv() {
+        if (root && root.RailCurve) return root.RailCurve;
+        return typeof require === "function" ? require("./curve.js") : null;
+    }
+    function buildCurveSlowdown(locoId, enabled) {
+        if (!locoId) return { error: "no locomotive" };
+        if (typeof enabled !== "boolean") return { error: "enabled must be true or false" };
+        return { args: { action: "curve_slowdown", id: String(locoId), enabled: enabled } };
+    }
+    function curveLabel(on) { return "Slow for sharp curves: " + (on ? "ON" : "OFF"); }
+    // "Curve ahead: slowing to 16 mph" / "Curve limit 16 mph" while a curve holds the train under its target; else ""
+    function curveText(ap) {
+        if (!ap || !ap.active || num(ap.curve_limit_ms) == null) return "";
+        var mph = Math.round(msToMph(num(ap.curve_limit_ms)));
+        if (ap.curve_state === "slowing") return "Curve ahead: slowing to " + mph + " mph";
+        if (ap.curve_state === "limit") return "Curve limit " + mph + " mph";
+        return "";
+    }
+    // the curve_ahead command for a cruise with no route (curve.js buildAhead with this file's fitPoints)
+    function buildCurveAhead(locoId, o) {
+        if (!locoId) return { error: "no locomotive" };
+        if (!Crv()) return { error: "curve.js missing" };
+        var b = Crv().buildAhead({ graph: o.graph, stateOf: o.stateOf, loco: o.loco, cars: o.cars, reach: o.reach, fit: fitPoints, maxPoints: o.maxPoints });
+        if (b.error) return b;
+        var args = { action: "curve_ahead", id: String(locoId) };
+        Object.keys(b.args).forEach(function (k) { args[k] = b.args[k]; });
+        return { args: args, sig: b.sig, path: b.path, switches: b.switches, curves: b.args.curve.length, bytes: b.bytes };
+    }
+
     function fmtFeet(cm) {
         var ft = Number(cm) / CM_PER_FT;
         if (!isFinite(ft)) return "";
@@ -247,8 +291,10 @@
             if (ap.loco_count > 1) parts.push(ap.loco_count + " locos");   // XZX-37: MU train driven as one
             // XZX-45: a held train says why ("Holding short for Loco 12")
             var held = (ap.phase === "holding" || ap.holding_for || ap.hold_reason) && Dsp() ? Dsp().holdText(ap, nameOf) : "";
-            parts.push(held || ap.phase || "");
-            return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : (held ? "hold" : "on"), holding: !!held };
+            var curve = held ? "" : curveText(ap);   // XZX-48
+            parts.push(held || curve || ap.phase || "");
+            return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : (held ? "hold" : (curve ? "curve" : "on")),
+                holding: !!held, curve: !!curve };
         }
         var ago = nowSec && ap.ended ? nowSec - ap.ended : 0;
         var reason = ap.reason ? " \u2014 " + ap.reason : "";
@@ -331,7 +377,8 @@
         msToMph: msToMph, mphToMs: mphToMs, simplify: simplify, fitPoints: fitPoints, polyLength: polyLength,
         pickLoco: pickLoco, misalignedWarning: misalignedWarning, canControl: canControl,
         buildAutoStop: buildAutoStop, buildCruise: buildCruise, statusFor: statusFor, fmtFeet: fmtFeet,
-        isSteam: isSteam, steamText: steamText, steamLow: steamLow, fireText: fireText, fireLow: fireLow, buildHoldPressure: buildHoldPressure, holdLabel: holdLabel
+        isSteam: isSteam, steamText: steamText, steamLow: steamLow, fireText: fireText, fireLow: fireLow, buildHoldPressure: buildHoldPressure, holdLabel: holdLabel,
+        buildCurveSlowdown: buildCurveSlowdown, curveLabel: curveLabel, curveText: curveText, buildCurveAhead: buildCurveAhead   // XZX-48
     };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (root) root.RailAutopilot = api;

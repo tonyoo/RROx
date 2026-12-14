@@ -10,6 +10,7 @@
     // XZX-39: one colour per active route (blue, orange, purple, teal, rose)
     var PALETTE = ["#3fc1ff", "#ff9f40", "#b58cff", "#2ed3b7", "#ff6b9a"];
     var EXCEED_COLOR = "#ff3b6b";
+    var CURVE_COLOR = "#ffd23f";      // XZX-48: sharp curves the autopilot slows for (dashed)
     var LEG_NAMES = {
         right: ["Through", "Diverging right"],
         left: ["Diverging left", "Through"],
@@ -241,6 +242,8 @@
                 route.at = { x: ti.front.x, y: ti.front.y };
                 if (!res.error && res.dest) route.dest.spot = res.dest;
                 route.profile = res.error ? null : R.gradeProfile(g, res, { trainMax: ti.maxGrade });
+                // XZX-48: sharp curves on the path (same sample distances as the profile); sent with the engage
+                route.curve = res.error || !window.RailCurve ? null : window.RailCurve.profile(g, res);
             } else if (route.profile) {
                 route.profile.exceed = R.exceedRanges(route.profile.points, ti.maxGrade);
             }
@@ -572,6 +575,11 @@
             if (p && p.points.length) {
                 row(panel, "Elevation", "+" + R.fmtFt(p.rise) + " / \u2212" + R.fmtFt(p.fall) + " (net " + (p.net >= 0 ? "+" : "\u2212") + R.fmtFt(Math.abs(p.net)) + ")");
             }
+            // XZX-48: sharp curves the autopilot slows for (tinted on the map)
+            if (route.curve && window.RailCurve) {
+                var cs = window.RailCurve.summary(route.curve);
+                row(panel, "Curves", cs || "no sharp curves");
+            }
             // switches
             var plan = route.plan;
             var swBox = el("div", "route-switches");
@@ -802,6 +810,16 @@
                 ctx.lineWidth = 5;
                 strokePts(ctx, pts, Math.max(0, e.i0 - 1), e.i1);
             });
+            // XZX-48: sharp curves (the autopilot slows for them), dashed over the route line
+            if (route.curve && window.RailCurve) {
+                ctx.save();
+                ctx.setLineDash([6, 5]);
+                ctx.lineCap = "butt";
+                ctx.strokeStyle = CURVE_COLOR;
+                ctx.lineWidth = 3;
+                window.RailCurve.sharp(route.curve).forEach(function (c) { strokePts(ctx, pts, c.i0, Math.min(pts.length - 1, c.i1)); });
+                ctx.restore();
+            }
             // direction chevrons every ~90 px
             var acc = 0, prev = host.worldToScreen(pts[0].x, pts[0].y);
             ctx.fillStyle = "#e9f8ff";
@@ -979,6 +997,8 @@
             overlaps: function (rt) { return overlapsOf(rt || route); },
             lineSwitches: lineSwitches,
             render: render,
+            // XZX-48: the track graph and switch states (cruise without a route sends the curves around the loco)
+            trackContext: function () { var g = graph(); return g ? { graph: g, stateOf: switchIndex().stateOf } : null; },
             // XZX-45
             routeForTrain: routeFor,
             manualWarnings: manualWarnings,

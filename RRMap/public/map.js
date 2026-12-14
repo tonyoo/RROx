@@ -2184,10 +2184,12 @@
         });
         var body = await res.json();
         if (!res.ok) {
-            setHint(body.error || "Command was refused.");
+            if (!opts.quiet) setHint(body.error || "Command was refused.");
             if (opts.onAck) opts.onAck({ ok: false, msg: body.error || "refused by the map server" });
             return null;
         }
+        // XZX-48: background sends (curve profile) neither take the one ack slot nor touch the hint line
+        if (opts.quiet) return body;
         pending = {
             id: body.id,
             cmd: cmd,
@@ -4289,7 +4291,9 @@
         getWorld: function () { return world; }, frameById: frameById, consistOf: consistOf, frameTitle: frameTitle,
         sendCommand: sendCommand, canCommand: canCommand, features: features, setHint: setHint,
         // XZX-45: the route shown for a train (cruise sends it so switches are lined as the train approaches)
-        routeForTrain: function (id) { return routeUI && routeUI.routeForTrain ? routeUI.routeForTrain(id) : null; }
+        routeForTrain: function (id) { return routeUI && routeUI.routeForTrain ? routeUI.routeForTrain(id) : null; },
+        // XZX-48: track graph + switch states for the curve profile of a cruise with no route
+        trackContext: function () { return routeUI && routeUI.trackContext ? routeUI.trackContext() : null; }
     }) : null;
     P.autopilot = autopilotUI;
     // ---- XZX-37: MU sync box (public/mu.js + public/mu-ui.js), from the live world.mu block

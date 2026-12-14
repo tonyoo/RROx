@@ -522,7 +522,12 @@
     // -> { length (cm), hit, deadEnd, end: { geom, spline, key, t, dir, x, y, z, id, kind }, ids: [spline ids] }
     function walkFrom(graph, spot, dir, maxCm, stateOf, target) {
         var cur = { geom: spot.geom, spline: spot.spline, key: spot.key, t: spot.t };
-        var d = dir >= 0 ? 1 : -1, acc = 0, ids = [];
+        var d = dir >= 0 ? 1 : -1, acc = 0, ids = [], segs = [];
+        // XZX-48: the pieces walked, in the findPath segment shape (for curve / grade profiles)
+        function seg(tb, len) {
+            var sp = graph.splines[cur.spline];
+            segs.push({ spline: cur.spline, id: sp.id, kind: sp.kind, geom: cur.geom, ta: cur.t, tb: tb, length: len });
+        }
         function endAt(t) {
             var p = curveAt(graph.geoms[cur.geom].g, t), sp = graph.splines[cur.spline];
             return { geom: cur.geom, spline: cur.spline, key: cur.key, t: t, dir: d, x: p.x, y: p.y, z: p.z, id: sp.id, kind: sp.kind };
@@ -540,21 +545,23 @@
                 }
                 if (tt != null && (d > 0 ? tt >= cur.t - 1e-9 : tt <= cur.t + 1e-9)) {
                     var L = Math.abs(arcTo(geo, tt) - a0);
-                    if (acc + L <= maxCm) return { length: acc + L, hit: true, end: endAt(tt), ids: ids };
+                    if (acc + L <= maxCm) { seg(tt, L); return { length: acc + L, hit: true, end: endAt(tt), ids: ids, segments: segs }; }
                 }
             }
             var rem = d > 0 ? geo.len - a0 : a0;
             if (acc + rem >= maxCm) {
-                var want = d > 0 ? a0 + (maxCm - acc) : a0 - (maxCm - acc);
-                return { length: maxCm, hit: false, end: endAt(tAtArc(geo, want)), ids: ids };
+                var want = d > 0 ? a0 + (maxCm - acc) : a0 - (maxCm - acc), tw = tAtArc(geo, want);
+                seg(tw, maxCm - acc);
+                return { length: maxCm, hit: false, end: endAt(tw), ids: ids, segments: segs };
             }
             acc += rem;
+            seg(d > 0 ? 1 : 0, rem);
             var ex = spotExits(graph, cur, d)[0];
             var pr = ex ? s.ports[ex.port] : null;
-            if (!pr || !pr.link) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids };
+            if (!pr || !pr.link) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids, segments: segs };
             var n = graph.splines[pr.link.spline], q = pr.link.key, cands = [], k;
             for (k = 0; k < n.trav.length; k++) if (n.trav[k].from === q) cands.push(n.trav[k]);
-            if (!cands.length) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids };
+            if (!cands.length) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids, segments: segs };
             var pick = null;
             if (n.kind === "switch" && q === "start1") {
                 var st = stateOf ? stateOf(n.id) : null;
@@ -565,7 +572,7 @@
             cur = { geom: pick.geom, spline: n.index, key: graph.geoms[pick.geom].key, t: pick.rev ? 1 : 0 };
             d = pick.rev ? -1 : 1;
         }
-        return { length: acc, hit: false, loop: true, end: endAt(cur.t), ids: ids };
+        return { length: acc, hit: false, loop: true, end: endAt(cur.t), ids: ids, segments: segs };
     }
 
     // ---- Switch lining plan ----------------------------------------------------------------------

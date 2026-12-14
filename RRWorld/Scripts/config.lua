@@ -102,6 +102,13 @@ return {
     autopilot_switch_clear_m = 10,      -- a car centre within this of a switch (toe to leg ends) occupies it
     autopilot_resume_delay_s = 2,       -- after a hold clears, wait this long before driving on
     autopilot_manual_idle_s = 20,       -- a manual train standing still this long outside shared track loses its claim
+    -- XZX-48: slow down for sharp curves (curve.lua; the map sends the curves). Curve speed = sqrt(lat_accel x radius),
+    -- never under curve_min_ms, only for curves sharper than curve_radius_max; held until the tail leaves the curve.
+    -- (These are the defaults in curve.lua; leaving them out of an older config.lua changes nothing.)
+    autopilot_curve_slowdown = true,    -- on / off (also per engage and live from the map)
+    autopilot_curve_lat_accel = 1.0,    -- m/s^2 sideways in a curve: 100 m radius -> 22 mph, 50 m -> 16 mph
+    autopilot_curve_radius_max = 300,   -- m: gentler curves than this are ignored (300 m -> 39 mph)
+    autopilot_curve_min_ms = 2.2352,    -- 5 mph: never slower than this for a curve
     -- XZX-47 water and fire (all have defaults in commands.lua / autofire.lua, so an older config.lua works).
     -- fill_water (the map's "Fill water" button, host only, under 0.5 mph) sets the boiler and tender water to max:
     -- Anthony's one approved cheat. Autofire feeds the firebox from the loco's own tender while RailLink's autopilot

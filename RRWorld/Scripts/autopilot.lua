@@ -47,6 +47,13 @@
 -- trains not on autopilot can be "watched" (the map sends them; position from the export's car positions) so
 -- the priority sees them; a train whose autopilot ends is watched from then on (it is still standing on its route).
 --
+-- XZX-48: slow down for sharp curves (curve.lua). The map sends the curves on the train's path as rows
+-- { a_cm, b_cm, r_cm } along the polyline: with the engage for a train with a route (field curve), or for a cruise
+-- with no route as a profile of the track around the loco (action "curve_ahead", refreshed by an open map page).
+-- Every tick the curve cap (radius -> speed, held until the tail has left the curve, braked for beforehand) only
+-- lowers the target speed; auto-stop, holds, MU, cutoff, autofire and manual override work as before. On / off per
+-- engage (curve_slowdown), live (action "curve_slowdown"), default autopilot_curve_slowdown = true.
+--
 -- Units: speeds in m/s (VelocityMetersPerSecond), distances in game cm. The map converts to mph and feet.
 local FRAME_CLASSES = { "Framecar", "AFramecar" }
 local REG_METHODS = { "ControlsSetRegulatorValue", "SetRegulatorValue" }
@@ -54,7 +61,7 @@ local BRAKE_METHODS = { "ControlsSetBrakeValue", "SetBrakeValue" }
 local REV_METHODS = { "ControlsSetReverserValue", "SetReverserValue" }
 local G = 9.81
 
-return function(config, util, ipc, export, mu, dispatch)
+return function(config, util, ipc, export, mu, dispatch, curve)
     local M = {}
     local seq_n = 0        -- XZX-45: engage order (tie-break for shared track)
     local watches = {}     -- XZX-45: key (upper case) -> watched route of a train not on autopilot
@@ -231,6 +238,13 @@ return function(config, util, ipc, export, mu, dispatch)
             autofire_water = s.active and s.fire and s.fire.wstate or nil,
             firebox_pct = s.active and s.fire and s.fire.firebox_pct or nil,
             tender_fuel = s.active and s.fire and s.fire.tender_fuel or nil,
+            -- XZX-48
+            curve_slowdown = curve and (s.curve_on ~= false),
+            curve_state = s.active and s.curve_state or nil,
+            curve_limit_ms = s.active and round1(s.curve_limit) or nil,
+            curve_cap_ms = s.active and round1(s.curve_cap) or nil,
+            curve_src = s.active and ((s.route and s.curve and "route") or (s.ahead and "ahead")) or nil,
+            curve_ahead_sig = s.active and s.ahead and s.ahead.sig or nil,
         }
     end
     -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
@@ -315,7 +329,9 @@ return function(config, util, ipc, export, mu, dispatch)
     local STATUS_KEYS = { "active", "id", "mode", "phase", "reason", "target_ms", "limit_ms", "speed_ms", "remaining_cm",
         "regulator", "brake", "decel", "since", "ended", "loco_count",
         "hold_pressure", "cutoff_state", "cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct",
-        "has_route", "line_ahead", "holding_for", "hold_reason", "hold_cm" }
+        "has_route", "line_ahead", "holding_for", "hold_reason", "hold_cm",
+        "autofire_state", "autofire_water", "firebox_pct", "tender_fuel",   -- XZX-47 (were missing from world.json)
+        "curve_slowdown", "curve_state", "curve_limit_ms", "curve_cap_ms", "curve_src", "curve_ahead_sig" }   -- XZX-48
     local function omap_of(st)
         local kv = {}
         for _, k in ipairs(STATUS_KEYS) do
@@ -593,6 +609,47 @@ return function(config, util, ipc, export, mu, dispatch)
             util.log("autopilot: " .. msg)
             return true, msg
         end
+        -- XZX-48: curve slowdown on / off for one running train; the curve profile around a cruising loco with no route
+        if action == "curve_slowdown" then
+            if type(args.enabled) ~= "boolean" then return false, "enabled must be true or false" end
+            local s = args.id ~= nil and tostring(args.id) ~= "" and session_for(args.id) or nil
+            if not s then return false, "no autopilot on that loco's train" end
+            if not curve then return false, "curve slowdown is not available in this RRWorld build" end
+            s.curve_on = args.enabled
+            local msg = string.format("slow for sharp curves %s loco %s", args.enabled and "on" or "off", tostring(s.id))
+            util.log("autopilot: " .. msg)
+            return true, msg
+        end
+        if action == "curve_ahead" then
+            local s = args.id ~= nil and tostring(args.id) ~= "" and session_for(args.id) or nil
+            if not s then return false, "no autopilot on that loco's train" end
+            if not curve then return false, "curve slowdown is not available in this RRWorld build" end
+            if s.route then return true, "this train drives its route's own curve profile" end
+            local r, why = make_route(args.points)
+            if not r then return false, why end
+            local segs, why2 = curve.parse(args.curve)
+            if not segs then return false, why2 end
+            local ext = args.ext
+            local lo = type(ext) == "table" and tonumber(ext[1]) or nil
+            local hi = type(ext) == "table" and tonumber(ext[2]) or nil
+            if not lo or not hi or lo > hi then return false, "bad train extent" end
+            local x, y = util.actor_pos(s.car)
+            if x == nil then return false, "loco position not readable" end
+            local along, lat, seg = project(r, x, y, 1, r.n - 1)
+            if lat > cfg("autopilot_curve_off_cm", 800) then return false, string.format("the loco is %.0f m from the curve profile", lat / 100) end
+            local old = s.ahead
+            s.ahead = { r = r, segs = segs, lo = lo, hi = hi, sig = args.sig ~= nil and tostring(args.sig) or nil,
+                seg = seg, along = along, ref = along, off = 0 }
+            -- keep the direction of travel when the new profile runs the same way as the old one
+            if old and old.dir and old.r and old.seg then
+                local i = math.min(old.seg, old.r.n - 1)
+                local ox, oy = old.r.x[i + 1] - old.r.x[i], old.r.y[i + 1] - old.r.y[i]
+                local nx, ny = r.x[seg + 1] - r.x[seg], r.y[seg + 1] - r.y[seg]
+                s.ahead.dir = (ox * nx + oy * ny) >= 0 and old.dir or -old.dir
+            end
+            return true, string.format("curve profile: %d curve%s to slow for within %.1f km loco %s", #segs, #segs == 1 and "" or "s",
+                r.total / 100000, tostring(s.id))
+        end
         if action == "watch" then return watch_command(args) end
         if action == "unwatch" then
             local k = key(args.id)
@@ -643,6 +700,9 @@ return function(config, util, ipc, export, mu, dispatch)
         else s.hold = cfg("autopilot_hold_pressure", true) == true end
         s.boiler, s.pmax = boiler_of(car)
         s.pitch0, s.roll0 = tilt(car)
+        -- XZX-48: curve slowdown (default autopilot_curve_slowdown)
+        if args.curve_slowdown ~= nil then s.curve_on = args.curve_slowdown == true
+        else s.curve_on = cfg("autopilot_curve_slowdown", true) ~= false end
         -- XZX-36 auto-stop: the route is required. XZX-45: cruise may carry the train's route too (then it lines the
         -- switches on it as it approaches them and holds short for shared track, but does not stop at the end).
         if mode == "auto_stop" or args.points ~= nil then
@@ -676,6 +736,15 @@ return function(config, util, ipc, export, mu, dispatch)
                     if args.head_cm == nil and mode == "auto_stop" then d.head_off = math.max(0, r.total - r.stop_at) end
                     s.disp = d
                 end
+            end
+            -- XZX-48: the route's sharp curves (along this polyline); the train spans [head - train, head] from the loco
+            if curve and args.curve ~= nil then
+                local segs, why3 = curve.parse(args.curve)
+                if not segs then return false, "route: " .. why3 end
+                local head = tonumber(args.head_cm) or 0
+                local train = tonumber(args.train_cm) or head
+                local half = cfg("autopilot_car_half_m", 7) * 100
+                s.curve = { segs = segs, lo = head - train - half, hi = head + half }
             end
         end
         -- XZX-37: the other locos of the train (MU sync on): reverser = lead x relative facing, same regulator / brake
@@ -741,6 +810,9 @@ return function(config, util, ipc, export, mu, dispatch)
             s.reg_w, s.brake_w, s.rev0)
         if s.route and s.mode == "auto_stop" then msg = msg .. string.format(", %.0f m to stop", s.remaining / 100) end
         if s.route and s.mode == "cruise" then msg = msg .. string.format(", along a %.0f ft route", (s.route.total - s.along) / 30.48) end
+        if s.curve and #s.curve.segs > 0 then
+            msg = msg .. string.format(", slows for %d sharp curve%s%s", #s.curve.segs, #s.curve.segs == 1 and "" or "s", s.curve_on and "" or " (off)")
+        end
         if s.disp then
             msg = msg .. string.format(", %d switch%s on the route (%s)", #s.disp.switches, #s.disp.switches == 1 and "" or "es",
                 s.disp.line_ahead and "lined as the train approaches" or "not lined by the autopilot")
@@ -800,7 +872,9 @@ return function(config, util, ipc, export, mu, dispatch)
         return slip
     end
     local function speed_target(s)
-        if s.rem_eff == nil then return s.target_ms end   -- XZX-45: destination (auto-stop) or hold point, the nearer
+        local top = s.target_ms
+        if s.curve_cap and s.curve_cap < top then top = s.curve_cap end   -- XZX-48
+        if s.rem_eff == nil then return top end   -- XZX-45: destination (auto-stop) or hold point, the nearer
         local rem_m = (s.rem_eff - s.tol * 0.5) / 100
         local creep = cfg("autopilot_creep_ms", 0.9)
         -- downhill over the braking stretch makes braking weaker: a_eff = decel - g * sin(down grade)
@@ -809,7 +883,45 @@ return function(config, util, ipc, export, mu, dispatch)
         a = math.max(a, cfg("autopilot_min_decel_ms2", 0.03))
         s.a_eff = a
         local allow = math.sqrt(math.max(0, 2 * a * math.max(0, rem_m)) + creep * creep)
-        return math.min(s.target_ms, allow)
+        return math.min(top, allow)
+    end
+
+    -- XZX-48: the curve cap for this tick (s.curve_cap / curve_state / curve_limit; nil while it does not bind)
+    local function curve_tick(s)
+        s.curve_cap, s.curve_state, s.curve_limit = nil, nil, nil
+        if not curve or s.curve_on == false then return end
+        local cp = curve.params()
+        local a = s.decel or cfg("autopilot_decel_ms2", 0.15)
+        if s.grade_down and s.grade_down > 0 then a = a - G * s.grade_down end
+        a = math.max(a, cfg("autopilot_min_decel_ms2", 0.03))
+        local v = s.v or 0
+        local cap, st, sv
+        if s.route then
+            if not s.curve then return end
+            local L = s.along or 0
+            cap, st, sv = curve.cap(s.curve.segs, L + s.curve.lo, L + s.curve.hi, 1, v, a, cp)
+        elseif s.ahead then
+            local A = s.ahead
+            local x, y = util.actor_pos(s.car)
+            if x == nil then return end
+            local along, lat, seg = project(A.r, x, y, A.seg - 3, A.seg + 40)
+            if along == nil or lat > cfg("autopilot_curve_off_cm", 800) then
+                A.off = A.off + 1
+                if A.off >= 3 then
+                    s.ahead = nil
+                    util.log("autopilot: left the curve profile (the map sends a new one) loco " .. tostring(s.id))
+                end
+                return
+            end
+            A.off, A.seg, A.along = 0, seg, along
+            local d = along - A.ref
+            if math.abs(d) > 50 then A.dir, A.ref = (d > 0 and 1 or -1), along end
+            if not A.dir then return end
+            cap, st, sv = curve.cap(A.segs, along + A.lo, along + A.hi, A.dir, v, a, cp)
+        else
+            return
+        end
+        if cap and cap < s.target_ms - 0.05 then s.curve_cap, s.curve_state, s.curve_limit = cap, st, sv end
     end
 
     local function step(s, dt)
@@ -850,6 +962,7 @@ return function(config, util, ipc, export, mu, dispatch)
 
         -- route progress (auto-stop; XZX-45: also cruise along a route)
         s.rem_eff = nil
+        s.curve_cap, s.curve_state, s.curve_limit = nil, nil, nil   -- XZX-48 (set again by curve_tick)
         if s.route then
             local x, y = util.actor_pos(s.car)
             if x == nil then stop(s, "loco position not readable", "safe", "disengaged", false); return end
@@ -865,6 +978,7 @@ return function(config, util, ipc, export, mu, dispatch)
                 if back > r.total + 1000 then
                     util.log("autopilot: the whole train has passed the end of its route, cruising on without it loco " .. tostring(s.id))
                     s.route, s.disp, s.hold_head, s.hold_why, s.hold_for, s.held = nil, nil, nil, nil, nil, false
+                    s.curve = nil   -- XZX-48: the route's curves go with it (an open map sends the track ahead)
                     if dispatch then pcall(dispatch.release, key(s.id)) end
                     s.stopping = false
                     s.rem_eff = nil
@@ -1001,6 +1115,7 @@ return function(config, util, ipc, export, mu, dispatch)
         end
 
         ::after_route::
+        curve_tick(s)   -- XZX-48
         local target = speed_target(s)
         s.v_target = target
         local err = target - v

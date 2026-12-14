@@ -28,7 +28,13 @@ return function(scripts_dir, sc)
     end
     local mu = dofile(scripts_dir .. "mu.lua")(config, util)
     local dispatch = dofile(scripts_dir .. "dispatch.lua")(config, util)
-    local ap = dofile(scripts_dir .. "autopilot.lua")(config, util, ipc, export, mu, dispatch)
+    -- XZX-48: curve.lua (optional like in main.lua; sc.no_curve leaves it out)
+    local curve = nil
+    if not sc.no_curve then
+        local okc, cmod = pcall(dofile, scripts_dir .. "curve.lua")
+        if okc and cmod then curve = cmod(config) end
+    end
+    local ap = dofile(scripts_dir .. "autopilot.lua")(config, util, ipc, export, mu, dispatch, curve)
     mu.set_autopilot(ap)
     local commands = dofile(scripts_dir .. "commands.lua")(config, util, ipc, export, ap, mu)
 
@@ -254,7 +260,7 @@ return function(scripts_dir, sc)
         if T.v < -0.01 then T.backed = true end
     end
 
-    local res = { trains = trains, mu = mu, ap = ap, dispatch = dispatch, commands = commands, acks = acks, logs = logs,
+    local res = { trains = trains, mu = mu, ap = ap, dispatch = dispatch, curve = curve, commands = commands, acks = acks, logs = logs,
         util = util, config = config, clock = clock, ticks = 0, switches = switches, throws = throws, bad_throws = bad_throws }
     function res.car(k, i) return trains[k].cars[i] end
     function res.id(k, i) return util.id_of(trains[k].cars[i].car) end

@@ -39,6 +39,11 @@
     //   o.loco: the frame that drives (null for a watched manual train: the polyline then starts at cars[0])
     //   o.lineAhead: line switches as the train approaches (default true)   o.extraBytes: bytes the rest of the command adds
     // -> { args: {points, head_cm, train_cm, head_car, line_ahead, switches, pieces, sig}, chainCm, totalCm, bytes } or { error }
+    // XZX-48: curve.js rows (window.RailCurve, or require in Node)
+    function curveRows(segs, mapD) {
+        var C = root && root.RailCurve ? root.RailCurve : (typeof require === "function" ? require("./curve.js") : null);
+        return C ? C.rows(segs, mapD) : [];
+    }
     function buildRoute(o) {
         var AP = A();
         var route = o.route, cars = o.cars || [], loco = o.loco || null;
@@ -70,6 +75,7 @@
         var pathSw = route.result.switches || [];
         var planSw = (route.plan && route.plan.switches) || [];
         var lineAhead = o.lineAhead !== false;
+        var curveSegs = o.curve !== false && route.curve && route.curve.segments ? route.curve.segments : null;
         var maxPts = Math.max(10, (o.maxPoints || MAX_POINTS) - chain.length);
         var built = null;
         for (var tries = 0; tries < 12; tries++) {
@@ -114,6 +120,8 @@
                 line_ahead: lineAhead, switches: switches, pieces: pieces,
                 sig: hash(pieces.map(function (p) { return p[0]; }).join(",") + "|" + switches.map(function (s) { return s[0] + ":" + s[1]; }).join(","))
             };
+            // XZX-48: the route's sharp curves [a_cm, b_cm, r_cm] along this polyline (o.curve false leaves them out)
+            if (curveSegs) args.curve = curveRows(curveSegs, mapD);
             var bytes = JSON.stringify(args).length + (o.extraBytes || 200);
             var total = acc;
             built = { args: args, chainCm: chainLen, totalCm: total, bytes: bytes, simplifyCm: fit.tol, kept: fit.points.length };
@@ -126,7 +134,7 @@
     // Watch command for a train that is not on autopilot (cars in route order, cars[0] = routed end).
     function buildWatch(o) {
         var AP = A();
-        var r = buildRoute({ route: o.route, cars: o.cars, loco: null, lineAhead: false, extraBytes: 120 });
+        var r = buildRoute({ route: o.route, cars: o.cars, loco: null, lineAhead: false, extraBytes: 120, curve: false });
         if (r.error) return r;
         var loco = AP.pickLoco(o.cars, o.lead || null);
         var args = r.args;
