@@ -503,6 +503,71 @@
         return found;
     }
 
+    // ---- XZX-46: walk the track from a spot, following the switches as they are set now ----------
+    // t on a geometry at arc length a (inverse of arcTo, linear inside the sample table).
+    function tAtArc(geo, a) {
+        if (a <= 0) return 0;
+        if (a >= geo.len) return 1;
+        for (var i = 0; i < geo.n; i++) {
+            if (geo.cum[i + 1] >= a) {
+                var seg = geo.cum[i + 1] - geo.cum[i];
+                return (i + (seg > 0 ? (a - geo.cum[i]) / seg : 0)) / geo.n;
+            }
+        }
+        return 1;
+    }
+    // spot: a snapped spot; dir: +1 along +t, -1 along -t; maxCm: how far to walk. A facing switch is taken on
+    // the leg it is set to (stateOf(id); end1 when unknown); from a leg the walk goes on through the toe.
+    // With target (a snapped spot) the walk stops where the target lies ahead.
+    // -> { length (cm), hit, deadEnd, end: { geom, spline, key, t, dir, x, y, z, id, kind }, ids: [spline ids] }
+    function walkFrom(graph, spot, dir, maxCm, stateOf, target) {
+        var cur = { geom: spot.geom, spline: spot.spline, key: spot.key, t: spot.t };
+        var d = dir >= 0 ? 1 : -1, acc = 0, ids = [];
+        function endAt(t) {
+            var p = curveAt(graph.geoms[cur.geom].g, t), sp = graph.splines[cur.spline];
+            return { geom: cur.geom, spline: cur.spline, key: cur.key, t: t, dir: d, x: p.x, y: p.y, z: p.z, id: sp.id, kind: sp.kind };
+        }
+        for (var guard = 0; guard < 500; guard++) {
+            var geo = graph.geoms[cur.geom], s = graph.splines[cur.spline];
+            if (ids[ids.length - 1] !== s.id) ids.push(s.id);
+            var a0 = arcTo(geo, cur.t);
+            if (target) {
+                var tt = null;
+                if (target.geom === cur.geom) tt = target.t;
+                else if (target.spline === cur.spline && target.x != null) {
+                    var c = closestOnGeom(geo, target.x, target.y);   // the other leg of the same switch (they overlap)
+                    if (c.dist < 60) tt = c.t;
+                }
+                if (tt != null && (d > 0 ? tt >= cur.t - 1e-9 : tt <= cur.t + 1e-9)) {
+                    var L = Math.abs(arcTo(geo, tt) - a0);
+                    if (acc + L <= maxCm) return { length: acc + L, hit: true, end: endAt(tt), ids: ids };
+                }
+            }
+            var rem = d > 0 ? geo.len - a0 : a0;
+            if (acc + rem >= maxCm) {
+                var want = d > 0 ? a0 + (maxCm - acc) : a0 - (maxCm - acc);
+                return { length: maxCm, hit: false, end: endAt(tAtArc(geo, want)), ids: ids };
+            }
+            acc += rem;
+            var ex = spotExits(graph, cur, d)[0];
+            var pr = ex ? s.ports[ex.port] : null;
+            if (!pr || !pr.link) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids };
+            var n = graph.splines[pr.link.spline], q = pr.link.key, cands = [], k;
+            for (k = 0; k < n.trav.length; k++) if (n.trav[k].from === q) cands.push(n.trav[k]);
+            if (!cands.length) return { length: acc, hit: false, deadEnd: true, end: endAt(d > 0 ? 1 : 0), ids: ids };
+            var pick = null;
+            if (n.kind === "switch" && q === "start1") {
+                var st = stateOf ? stateOf(n.id) : null;
+                for (k = 0; k < cands.length; k++) if (cands[k].req === st) { pick = cands[k]; break; }
+                if (!pick) for (k = 0; k < cands.length; k++) if (cands[k].req === 0) { pick = cands[k]; break; }
+            }
+            if (!pick) pick = cands[0];
+            cur = { geom: pick.geom, spline: n.index, key: graph.geoms[pick.geom].key, t: pick.rev ? 1 : 0 };
+            d = pick.rev ? -1 : 1;
+        }
+        return { length: acc, hit: false, loop: true, end: endAt(cur.t), ids: ids };
+    }
+
     // ---- Switch lining plan ----------------------------------------------------------------------
     // stateOf(id) -> current SwitchState (number) or null if unknown. idFor(splineId) -> id to command
     // (world.json switch id; defaults to the spline id). Returns the exact commands for misaligned switches only.
@@ -652,6 +717,7 @@
         buildGraph: buildGraph, snap: snap, tangentAt: tangentAt, findPath: findPath, routeFrom: routeFrom,
         switchPlan: switchPlan, gradeProfile: gradeProfile, exceedRanges: exceedRanges, gradeBand: gradeBand,
         curveAt: curveAt, fmtDist: fmtDist, fmtFt: fmtFt, legState: legState,
-        trackIds: trackIds, sharedTracks: sharedTracks, conflictingSwitches: conflictingSwitches, routeOverlap: routeOverlap
+        trackIds: trackIds, sharedTracks: sharedTracks, conflictingSwitches: conflictingSwitches, routeOverlap: routeOverlap,
+        walkFrom: walkFrom   // XZX-46
     };
 });

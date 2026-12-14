@@ -31,6 +31,7 @@ def norm(s):
     s = re.sub(r',"mu":\{[^{}]*\}', '', s)
     s = re.sub(r',"mu_sync":(true|false)', '', s)
     s = re.sub(r',"dispatch":(true|false)', '', s)   # XZX-45 features.dispatch
+    s = re.sub(r',"loaders":(true|false)', '', s)   # XZX-46 features.loaders
     return re.sub(r',"autopilot":(true|false)', '', s)
 def get(r, k): return r[k]
 def avg(xs): return sum(xs) / len(xs)

@@ -503,6 +503,7 @@
     // Saved in localStorage "raillink-layers" as { layers: { key: false }, tracks: { key: false } }; missing = shown.
     var LAYERS = [
         { key: "industries", label: "Industries" },
+        { key: "loaders", label: "Cranes (spotting)" },
         { key: "facilities", label: "Water, sand, coal, firewood" },
         { key: "switches", label: "Switches" },
         { key: "turntables", label: "Turntables" },
@@ -1593,6 +1594,7 @@
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
         else if (hit.kind === "facility") openFacility(hit.item);
+        else if (hit.kind === "loader") openLoader(hit.item);
         else openPlayer(hit.item);
         // XZX-39: clicking a train that has a route focuses that route (only on a user pick, not on refresh)
         if ((hit.kind === "engine" || hit.kind === "car") && routeUI && routeUI.focusTrain) routeUI.focusTrain(hit.item.id);
@@ -1808,7 +1810,7 @@
         ctx.fillStyle = "#1c241c";
         ctx.fillRect(0, 0, view.w, view.h);
         var failed = null;
-        [drawTiles, drawTracks, drawRoutePath, drawMarkers, drawRouteMarks].forEach(function (stage) {
+        [drawTiles, drawTracks, drawRoutePath, drawMarkers, drawLoaders, drawRouteMarks].forEach(function (stage) {
             ctx.save();
             try { stage(); } catch (e) { failed = e; }
             ctx.restore();
@@ -1855,6 +1857,9 @@
         if (rolling.length === 1) return rolling[0];
         var found = layerOn("players") ? nearest(world && world.players, sx, sy, hitRadius("player", 14)) : null;
         if (found) return { kind: "player", item: found };
+        // XZX-46: crane markers (loader layer) win over the industry they belong to
+        found = loadersUI ? loadersUI.hit(sx, sy, hitRadius("industry", 10)) : null;
+        if (found) return { kind: "loader", item: found };
         found = nearest(((world && world.industries) || []).filter(function (it) { return layerOn(industryLayer(it)); }), sx, sy, hitRadius("industry", 12));
         if (found) return { kind: "industry", item: found };
         found = layerOn("facilities") ? nearest(world && world.facilities, sx, sy, hitRadius("facility", 12)) : null;
@@ -2275,6 +2280,8 @@
         addRow(panelBody, "Type", item.type || item.class);
         addRow(panelBody, "Speed", item.speed == null ? null : Number(item.speed).toFixed(2));
         if (autopilotUI) autopilotUI.addEnginePanel(panelBody, item);   // XZX-36 cruise control
+        lastTrainFrameId = item.id;                                      // XZX-46: the train a loader popup spots
+        if (loadersUI) loadersUI.addTrainPanel(panelBody, item);         // XZX-46 crane spotting (while a session runs)
         if (muUI) muUI.addEnginePanel(panelBody, item);                 // XZX-37 MU sync (2+ locos only)
         if (item.boiler) {
             addRow(panelBody, "Boiler", item.boiler.pressure == null ? null : Number(item.boiler.pressure).toFixed(1));
@@ -3018,6 +3025,8 @@
         showPanel(frameName(item, prettyType(item) || "Car"));
         addNameRow(item, openCar);
         addFollowButton(panelBody, "frame", item);
+        lastTrainFrameId = item.id;                                      // XZX-46
+        if (loadersUI) loadersUI.addTrainPanel(panelBody, item);
         brakeRowEl = addRow(panelBody, "Brake", Math.round(brakeFrac(item) * 100) + "%");
         addRow(panelBody, "Number", item.number);
         addRow(panelBody, "Type", labelOf(item.type || item.class));
@@ -3167,6 +3176,31 @@
             }
             addStoreRow(panelBody, label, store, item);
         });
+    }
+
+    // XZX-46: a crane (loader layer): cargo, stock, the track beside it, and "Spot <cargo>" for a train
+    var lastTrainFrameId = null;
+    function openLoader(item) {
+        selection = item;
+        item.kind = "loader";
+        showPanel(item.label || "Crane");
+        if (loadersUI) loadersUI.addLoaderPanel(panelBody, item, addRow);
+        renderConsist();
+        renderLists();
+        dirty = true;
+    }
+    // The train a loader popup offers to spot: the followed train, else the last train opened, else the nearest
+    // locomotive within 200 m of the crane's track.
+    function trainForLoader(loader, foot) {
+        if (follow && followTarget && followTarget.kind === "frame" && frameById(followTarget.id)) return { frameId: followTarget.id, why: "followed" };
+        if (lastTrainFrameId != null && frameById(lastTrainFrameId)) return { frameId: lastTrainFrameId, why: "selected" };
+        var best = null, bd = 20000, p = foot || loader;
+        ((world && world.frames) || []).forEach(function (f) {
+            if (!f.loco || f.x == null) return;
+            var d = Math.hypot(Number(f.x) - p.x, Number(f.y) - p.y);
+            if (d < bd) { bd = d; best = f; }
+        });
+        return best ? { frameId: best.id, why: "nearest train" } : null;
     }
 
     function openIndustry(item) {
@@ -4268,6 +4302,17 @@
         centerOn: function (x, y) { if (follow) setFollow(null); view.cx = x; view.cy = y; dirty = true; draw(); }
     }) : null;
     P.route = routeUI;
+    // ---- XZX-46: crane spotting (public/loaders.js + public/loaders-ui.js) -----------------------------
+    var loadersUI = window.RailLoadersUI ? window.RailLoadersUI.create({
+        ctx: ctx, worldToScreen: worldToScreen, onScreen: onScreen, getWorld: shownWorld, getTracks: function () { return tracks; },
+        frameById: frameById, frameTitle: frameTitle, consistOf: consistOf, sendCommand: sendCommand, canCommand: canCommand,
+        features: features, setHint: setHint, layerOn: layerOn, trainFor: trainForLoader,
+        autopilotRole: function () { return autopilotUI && autopilotUI.role ? autopilotUI.role() : { local: true, role: "full" }; },
+        redraw: function () { dirty = true; draw(); },
+        reopen: function () { if (selection && selection.kind === "loader") openLoader(selection); }
+    }) : null;
+    P.loaders = loadersUI;
+    function drawLoaders() { if (loadersUI) loadersUI.draw(); }
     function drawRoutePath() { if (routeUI) routeUI.drawPath(); }
     function drawRouteMarks() { if (routeUI) routeUI.drawMarks(); }
 })(window.RailLink);

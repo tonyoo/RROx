@@ -13,6 +13,8 @@ return {
     frame_list_refresh_ticks = 3,
     -- A plain car's name, number, type and component handles are re-read every this many exports (locos always every export).
     frame_static_ticks = 8,
+    -- XZX-46: re-read what each car class accepts (LoadableFreight, capacities) every N exports (about 10 min).
+    loadable_refresh_exports = 600,
     -- Tracks read per export during the 15 s track pass (the first pass after a load reads them all at once).
     track_chunk = 300,
     -- The export may use at most this share of the game thread (0.15 = 15%). A slow export (a big world)

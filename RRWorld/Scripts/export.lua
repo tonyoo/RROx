@@ -89,6 +89,8 @@ return function(config, util, ipc)
         -- XZX-32 caches (all cleared by reset_caches on a new load)
         export_n = 0,         -- live export counter
         frame_cache = {},     -- id -> { S = static fields of a plain car, next = tick to re-read, seen = tick }
+        load_cache = {},      -- XZX-46: car class -> { list = LoadableFreight names, caps = omap cargo -> capacity, next = export }
+        crane_cache = {},     -- XZX-46: crane id -> { ray = RayCastOffsetForward, capmax = CraneLoadCapacityMax }
         frame_stagger = 0,
         frames_list = nil, frames_cls = nil, frames_next = 0,
         gm = nil, gm_n = 0,
@@ -183,6 +185,26 @@ return function(config, util, ipc)
         v = util.read_number(freight, "maxfreight")
         if v and v > 0 then return v end
         return nil
+    end
+
+    -- XZX-46: what a car's AFreight accepts (TArray<EFreightType> LoadableFreight) and the capacity for each of
+    -- those cargoes (MaxFreight<Cargo>). Read-only, once per car class, re-read every loadable_refresh_exports
+    -- exports (about 10 minutes), so a train costs nothing extra per export.
+    local function loadable_of(class, freight)
+        if not freight or class == nil or class == "" then return nil end
+        local n = state.export_n
+        local C = state.load_cache[class]
+        if C and C.next > n then return C end
+        local list = freight_list(freight, "LoadableFreight")
+        local caps = {}
+        for i = 1, #list do
+            local field = FREIGHT_MAX_FIELDS[list[i]]
+            local v = field and util.read_number(freight, field) or nil
+            if v and v > 0 then caps[#caps + 1] = { list[i], v } end
+        end
+        C = { list = list, caps = (#caps > 0) and util.omap(caps) or nil, next = n + (config.loadable_refresh_exports or 600) }
+        state.load_cache[class] = C
+        return C
     end
 
     local function spline_type_name(v)
@@ -370,6 +392,14 @@ return function(config, util, ipc)
             { "coupled_front", cf },
             { "coupled_rear", cr },
         })
+        -- XZX-46: cargoes this car accepts (per class cache; omitted when the game gives none)
+        if freight then
+            local C = loadable_of(S.class, freight)
+            if C and #C.list > 0 then
+                add_kv(row, "loadable", C.list)
+                if C.caps then add_kv(row, "caps", C.caps) end
+            end
+        end
         -- XZX-37: the coupler graph for MU sync (only cars with a coupled neighbour; no extra reads)
         local links = state.links_build
         if links and (cf or cr) then
@@ -429,15 +459,27 @@ return function(config, util, ipc)
         })
     end
 
+    -- XZX-46: crane yaw, whether it is working and its load capacity, read-only. The ray offset and the max
+    -- capacity are fixed per crane and read once (cleared on a new load).
     local function export_crane(obj)
         local id = util.id_of(obj)
         if not id then return nil end
-        local x, y, z = pos_fields(obj)
+        local x, y, z, yaw = pos_fields(obj)
+        local C = state.crane_cache[id]
+        if not C then
+            C = { ray = util.read_number(obj, "RayCastOffsetForward"), capmax = util.read_number(obj, "CraneLoadCapacityMax") }
+            state.crane_cache[id] = C
+        end
         return util.omap({
             { "id", id },
             { "class", util.class_name(obj) },
             { "freight_type", freight_name(util.read_enum(obj, "TypeOfFreight")) },
             { "x", x }, { "y", y }, { "z", z },
+            { "yaw", yaw },
+            { "working", util.read_bool_opt(obj, "bIsWorking") },
+            { "load_cap", util.read_number(obj, "CraneLoadCapacity") },
+            { "load_cap_max", C.capmax },
+            { "ray_fwd_cm", C.ray },
         })
     end
 
@@ -633,6 +675,7 @@ return function(config, util, ipc)
             { "autopilot", config.allow_autopilot ~= false },
             { "mu_sync", config.allow_mu_sync ~= false },
             { "dispatch", config.allow_autopilot ~= false and config.autopilot_dispatch ~= false },   -- XZX-45
+            { "loaders", true },   -- XZX-46: cars carry loadable / caps, cranes carry yaw / working / load_cap
         })
     end
 
@@ -747,6 +790,8 @@ return function(config, util, ipc)
     -- XZX-32: everything the live export remembers between ticks. Cleared on a new load / world.
     local function reset_caches()
         state.frame_cache = {}
+        state.load_cache = {}
+        state.crane_cache = {}
         state.frames_list, state.frames_cls, state.frames_next = nil, nil, 0
         state.gm, state.gm_n = nil, 0
         state.group, state.group_at = nil, 0

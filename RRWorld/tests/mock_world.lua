@@ -31,6 +31,14 @@ return function(scripts_dir, sc)
         end }), props
     end
 
+    -- XZX-46: a TArray stand-in (GetArrayNum + 1-based index); each call counts as a method call
+    local function mkarr(items)
+        local a = {}
+        for i, v in ipairs(items) do a[i] = v end
+        a.GetArrayNum = function() counts.method = counts.method + 1; return #items end
+        return a
+    end
+
     local world = mkobj("World", { })
     local gm = mkobj("arrGameModeBase", {})
     local gm_world = { GetFullName = function() return "World /Game/Maps/Mainland.Mainland" end, GetNetMode = function() return 1 end }
@@ -44,7 +52,12 @@ return function(scripts_dir, sc)
             ThrottleInput = 0.0, ReverserInput = 0.0, locopitchangle = 0.0 }
         local o = mkobj("Framecar_C", props)
         if kind == "boxcar" or kind == "flatcar" then
-            local fr = mkobj("Freight_C", { CurrentTypeOfFreight = 5, CurrentFreight = 3.0, CurrentFreightMass = 900.0, MaxFreightCoal = 10.0, maxfreight = 12.0 })
+            local fr, frp = mkobj("Freight_C", { CurrentTypeOfFreight = 5, CurrentFreight = 3.0, CurrentFreightMass = 900.0, MaxFreightCoal = 10.0, maxfreight = 12.0 })
+            -- XZX-46 scenario: the freight says what it accepts (TArray<EFreightType>: Coal, IronOre)
+            if sc.loaders then
+                frp.LoadableFreight = mkarr({ 5, 8 })
+                frp.MaxFreightIronOre = 8.0
+            end
             props.FreightChild = fr
         end
         frames[#frames + 1] = o
@@ -106,6 +119,17 @@ return function(scripts_dir, sc)
         track_props[i] = tp
     end
     industries[1] = mkobj("Industry_C", { X = 5.0, Y = 6.0, Z = 7.0, Yaw = 0.0, IndustryName = "Sawmill" })
+    if sc.loaders then
+        -- XZX-46: a product storage (logs) with two cranes
+        local ip = nil
+        local crane1 = mkobj("BP_crane_log_C", { X = 100.0, Y = 450.0, Z = 0.0, Yaw = 30.0, TypeOfFreight = 2, RayCastOffsetForward = 250.0,
+            CraneLoadCapacityMax = 6, CraneLoadCapacity = 6, bIsWorking = false })
+        local crane2 = mkobj("BP_crane_log_C", { X = 840.0, Y = 450.0, Z = 0.0, Yaw = 30.0, TypeOfFreight = 2, RayCastOffsetForward = 250.0,
+            CraneLoadCapacityMax = 6, CraneLoadCapacity = 4, bIsWorking = true })
+        local st = mkobj("BP_storage_product_logs_C", { HoldableFreightTypes = mkarr({ 2 }), CurrentItemsNum = 40.0, MaxItemsNum = 100.0,
+            bUnlimitedStorage = false, Mycrane1 = crane1, Mycrane2 = crane2 })
+        industries[1] = mkobj("Industry_C", { X = 5.0, Y = 6.0, Z = 7.0, Yaw = 0.0, IndustryName = "Sawmill", mystorageproducts1 = st })
+    end
 
     function FindAllOf(name)
         counts.find = counts.find + 1

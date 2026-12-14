@@ -597,3 +597,11 @@ body.route-picking #map { cursor: crosshair; }
 .route-sw-list li.ds-holding { color: #ff8a7a; font-weight: 600; }
 .route-sw-list li.ds-passed { opacity: 0.6; }
 .route-note.ap-info { color: #8fdcff; }
+
+/* XZX-46 crane spotting */
+.autopilot.spotting { border-color: rgba(255, 210, 74, 0.45); }
+.autopilot.spotting .ap-title { color: #ffd24a; }
+.spot-status { font-size: 13px; padding: 2px 0; }
+.spot-status.ok { color: #ffd24a; }
+.spot-status.done { color: #8fe3a5; }
+.spot-status.warn, .spot-status.stock0 { color: #ff8a64; }
