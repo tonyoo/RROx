@@ -236,3 +236,11 @@ Fill water and autofire (XZX-47) - you must be the host. Restart the game onto t
 174. Run a tender low: when the tender fuel reaches about 2, the badge says "Tender fuel low (... left)" in orange and nothing more is moved; refill the tender and it resumes by itself. A mosca with its separate tender car works the same as a loco with its own tender.
 175. MU: a double-header on autopilot keeps both fireboxes fed (each from its own tender). The cutoff hold, approach lining / hold short and manual override work as before; RRWorld.log has no "autofire error" lines and there is no added stutter.
 176. Optional: set autofire_water = true in the game's config.lua (restart). With nobody aboard, a boiler under 50% water is filled from the tender up to 80% (badge adds "feeding water from tender"). Optional: autofire_all_unattended = true also fires parked steam locos nobody is in. Leave both off if anything looks wrong.
+
+Chutes in spotting (XZX-49) - restart the game onto this RRWorld build (export.lua changed), then Ctrl+F5 the page. The layer is now "Loaders (spotting)".
+
+177. In world.json the Coalmine industry has a "chutes" list (kind "chute", freight_type "Coal", spout_x/spout_y). If it is missing, the coal mine's chute is not on Mychute1..4 of its storage or industry: tell the developer. Check the IronOreMine too (IronOre).
+178. The coal mine shows a square marker with a dashed tick to the track. Click it: "Coalmine coal chute", stock, "Chute: idle" ("loading" while it pours), "Spot point: under the spout" (or "beside the chute base" if the chute swings), "Track: beside the chute (N ft away)".
+179. With hoppers behind the loco and the reverser toward the chute: "Spot coal" stops the first hopper under the spout. Note the distance between the spout and the hopper's middle; if it is off, move the hopper under the spout by hand and press "Calibrate here".
+180. Load it with the chute yourself, then "Move next car": the next hopper stops under the spout; a hopper with iron ore in it is skipped; "Car k of n at Coalmine coal chute (a of c)" and "Train fully spotted" at the end.
+181. Water towers, the coal tower, wood racks and sand houses have no loader marker. Cranes still work as before (checklist 155-166). No added stutter; RRWorld.log has no "export error" lines.

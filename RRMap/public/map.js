@@ -503,7 +503,7 @@
     // Saved in localStorage "raillink-layers" as { layers: { key: false }, tracks: { key: false } }; missing = shown.
     var LAYERS = [
         { key: "industries", label: "Industries" },
-        { key: "loaders", label: "Cranes (spotting)" },
+        { key: "loaders", label: "Loaders (spotting)" },
         { key: "facilities", label: "Water, sand, coal, firewood" },
         { key: "switches", label: "Switches" },
         { key: "turntables", label: "Turntables" },
@@ -3193,12 +3193,12 @@
         });
     }
 
-    // XZX-46: a crane (loader layer): cargo, stock, the track beside it, and "Spot <cargo>" for a train
+    // XZX-46/49: a crane or chute (loader layer): cargo, stock, the track beside it, and "Spot <cargo>" for a train
     var lastTrainFrameId = null;
     function openLoader(item) {
         selection = item;
         item.kind = "loader";
-        showPanel(item.label || "Crane");
+        showPanel(item.label || "Loader");
         if (loadersUI) loadersUI.addLoaderPanel(panelBody, item, addRow);
         renderConsist();
         renderLists();

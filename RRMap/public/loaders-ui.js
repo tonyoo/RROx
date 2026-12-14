@@ -1,4 +1,4 @@
-// XZX-46: crane spotting UI. The maths is in loaders.js (window.RailLoaders); this file draws the loader layer,
+// XZX-46: crane spotting UI (XZX-49: chutes too). The maths is in loaders.js (window.RailLoaders); this file draws the loader layer,
 // fills the loader popup ("Spot <cargo>") and the train's "Crane spotting" box ("Move next car"), and sends the
 // moves as ordinary auto-stop commands (so XZX-45 approach lining and hold-short apply). Anthony runs the crane.
 // host: { ctx, worldToScreen, getWorld, getTracks, frameById, consistOf, frameTitle, sendCommand, canCommand,
@@ -139,26 +139,26 @@
         function spotBox(parent, l, tr, opts) {
             opts = opts || {};
             var box = el("div", "autopilot spotting");
-            box.appendChild(el("div", "ap-title", "Crane spotting"));
+            box.appendChild(el("div", "ap-title", l.kind === "chute" ? "Chute spotting" : "Crane spotting"));
             var line = el("div", "spot-status", "");
             line.setAttribute("role", "status");
             box.appendChild(line);
             var acts = el("div", "actions");
             var mv = button(acts, "Move next car", function () { move(l, tr, "next"); }, { cls: "primary",
-                title: "After you load the car at the crane: pulls the train so the next car that takes " + LD.cargoLabel(l.cargo).toLowerCase() + " stops at the crane (skips cars that take other cargo or are full)." });
+                title: "After you load the car at the " + (l.kind === "chute" ? "chute" : "crane") + ": pulls the train so the next car that takes " + LD.cargoLabel(l.cargo).toLowerCase() + " stops at the " + (l.kind === "chute" ? "chute" : "crane") + " (skips cars that take other cargo or are full)." });
             mv.id = "spot-next";
             button(acts, "Calibrate here", function () {
                 var sw = switches();
                 var c = LD.calibrate({ graph: graph(), stateOf: sw.stateOf, loader: l, consist: tr.cars });
                 if (c.error) { host.setHint("Calibrate: " + c.error); return; }
                 LD.saveBias(store(), l, c.biasCm);
-                host.setHint("Calibrated " + l.label + ": cars stop " + LD.fmtFt(c.biasCm) + (c.biasCm >= 0 ? " along" : " back along") + " the track from the crane (" + (host.frameTitle(c.car) || c.car.id) + ").");
+                host.setHint("Calibrated " + l.label + ": cars stop " + LD.fmtFt(c.biasCm) + (c.biasCm >= 0 ? " along" : " back along") + " the track from the " + (l.kind === "chute" ? "chute" : "crane") + " (" + (host.frameTitle(c.car) || c.car.id) + ").");
                 refresh(); host.redraw();
-            }, { title: "Stop a car where the crane loads it well (by hand), then press this: later moves stop every car at that spot. Saved in this browser." });
+            }, { title: "Stop a car where the " + (l.kind === "chute" ? "chute" : "crane") + " loads it well (by hand), then press this: later moves stop every car at that spot. Saved in this browser." });
             button(acts, "Stop spotting", function () { session = null; saveSession(); refresh(); host.redraw(); if (opts.onStop) opts.onStop(); });
             box.appendChild(acts);
             var bias = LD.biasFor(store(), l);
-            var note = el("p", "route-note", "Spot offset " + (bias ? (bias > 0 ? "+" : "-") + LD.fmtFt(bias) + " (calibrated)" : "0 ft (crane foot; use Calibrate here after a good load)") +
+            var note = el("p", "route-note", "Spot offset " + (bias ? (bias > 0 ? "+" : "-") + LD.fmtFt(bias) + " (calibrated)" : "0 ft (" + (l.kind === "chute" ? (l.spotFrom === "spout" ? "under the spout" : "beside the chute base") : "crane foot") + "; use Calibrate here after a good load)") +
                 ". Moves go the way the reverser points, at up to " + LD.SPOT_MPH + " mph, at most " + LD.fmtFt(LD.CAP_CM) + " each; switches are lined as the train approaches.");
             box.appendChild(note);
             parent.appendChild(box);
@@ -192,16 +192,19 @@
             addRow(panel, "Cargo", LD.cargoLabel(l.cargo));
             addRow(panel, "Industry", l.industryName);
             if (s) addRow(panel, "Stock", s.unlimited ? "unlimited" : (s.amount != null ? s.amount : "?") + (s.max != null ? " / " + s.max : ""));
-            addRow(panel, "Crane", l.working ? "working" : "idle");
+            if (l.kind === "chute") {
+                addRow(panel, "Chute", l.working ? "loading" : "idle");
+                addRow(panel, "Spot point", l.spotFrom === "spout" ? "under the spout" : "beside the chute base (it swings; calibrate if needed)");
+            } else addRow(panel, "Crane", l.working ? "working" : "idle");
             var f = foot(l);
-            addRow(panel, "Track", f ? "beside the crane (" + LD.fmtFt(f.dist) + " away)" : "none within " + LD.fmtFt(LD.FOOT_MAX_CM));
+            addRow(panel, "Track", f ? "beside the " + (l.kind === "chute" ? "chute" : "crane") + " (" + LD.fmtFt(f.dist) + " away)" : "none within " + LD.fmtFt(LD.FOOT_MAX_CM));
             var warn = LD.stockWarning(l);
             if (warn) panel.appendChild(el("p", "route-note missing spot-stock0", warn));
             if (!f) { panel.appendChild(el("p", "route-note missing", "No track near this loader.")); return; }
             var pick = host.trainFor ? host.trainFor(l, f) : null;
             var tr = pick && pick.frameId != null ? trainOf(pick.frameId) : null;
             if (!tr) {
-                panel.appendChild(el("p", "route-note", "Select or follow a train (or bring one near this crane) to spot its cars here."));
+                panel.appendChild(el("p", "route-note", "Select or follow a train (or bring one near this " + (l.kind === "chute" ? "chute" : "crane") + ") to spot its cars here."));
                 return;
             }
             addRow(panel, "Train", host.frameTitle(tr.loco) + (pick.why ? " (" + pick.why + ")" : ""));
@@ -209,7 +212,7 @@
             var acts = el("div", "actions");
             var sb = button(acts, "Spot " + LD.cargoLabel(l.cargo).toLowerCase(), function () {
                 move(l, tr, "first", function (ev) { if (ev && ev.ok && host.reopen) host.reopen(); });
-            }, { cls: "primary", disabled: !!why, title: why || "Pulls the train so the nearest car that takes this cargo stops at the crane. Set the reverser first." });
+            }, { cls: "primary", disabled: !!why, title: why || "Pulls the train so the nearest car that takes this cargo stops at the " + (l.kind === "chute" ? "chute" : "crane") + ". Set the reverser first." });
             sb.id = "spot-first";
             panel.appendChild(acts);
             if (why) panel.appendChild(el("p", "route-note", why));
@@ -246,7 +249,11 @@
                 ctx.strokeStyle = LD.stockWarning(l) ? "#ff6b6b" : "#101410";
                 ctx.lineWidth = 2;
                 ctx.beginPath();
-                ctx.moveTo(p.sx, p.sy - 6); ctx.lineTo(p.sx + 6, p.sy); ctx.lineTo(p.sx, p.sy + 6); ctx.lineTo(p.sx - 6, p.sy); ctx.closePath();
+                if (l.kind === "chute") {   // XZX-49: chutes are squares, cranes diamonds
+                    ctx.rect(p.sx - 5, p.sy - 5, 10, 10);
+                } else {
+                    ctx.moveTo(p.sx, p.sy - 6); ctx.lineTo(p.sx + 6, p.sy); ctx.lineTo(p.sx, p.sy + 6); ctx.lineTo(p.sx - 6, p.sy); ctx.closePath();
+                }
                 ctx.fill(); ctx.stroke();
             });
             if (!session) return;

@@ -236,7 +236,7 @@ test("calibrate here and the bias", () => {
     assert.strictEqual(LD.biasFor(store, ld), 120);
     LD.saveBias(store, ld, null);
     assert.strictEqual(LD.biasFor(store, ld), 0);
-    assert.match(LD.calibrate(P(train(1000))).error, /^Stop the car you just loaded under the crane first/);
+    assert.match(LD.calibrate(P(train(1000))).error, /^Stop the car you just loaded at the loader first/);
 });
 
 test("status lines", () => {
@@ -341,4 +341,84 @@ test("UI: view-only and stopped-world gating, no track near the loader", () => {
     u.ui.addLoaderPanel(panel, far, () => {});
     assert.ok(all(panel, (n) => n.textContent === "No track near this loader.").length === 1);
     assert.strictEqual(btn(panel, "Spot logs"), undefined);
+});
+
+// ---- XZX-49: chutes (coal mine) ----
+const CHUTE = { id: "H1", kind: "chute", "class": "BP_chute_coalmine_C", freight_type: "Coal", x: 5000, y: 900, z: 500, yaw: 90,
+    spout_x: 5000, spout_y: 120, spout_z: 420, loading: false, aim_yaw: false, aim_pitch: false, storage_id: "S9" };
+function coalWorld(chute, extra) {
+    const st = { role: "product", id: "S9", type: "Coal", holds: ["Coal"], amount: 109, max: 750, unlimited: false, cranes: [], chutes: [chute] };
+    return Object.assign({ industries: [{ id: "I9", type: "BP_industry_coalmine_C", name: "Coalmine", x: 0, y: 0,
+        storages: [{ role: "educt", id: "S8", type: "Beam", holds: ["Beam"], amount: 1, max: 30, cranes: [] }, st],
+        cranes: [], chutes: [chute] }] }, extra || {});
+}
+function hoppers(x) {
+    const cars = train(x);
+    cars.slice(2).forEach((c) => { c.type = "hopperBB"; c.loadable = ["IronOre", "Coal"]; c.caps = { IronOre: 8, Coal: 10 }; });
+    return cars;
+}
+
+test("chutes: listed from storages and the industry once, spout position, labels, stock", () => {
+    const list = LD.loadersFrom(coalWorld(CHUTE));
+    assert.strictEqual(list.length, 1);
+    const l = list[0];
+    assert.strictEqual(l.kind, "chute");
+    assert.strictEqual(l.cargo, "Coal");
+    assert.strictEqual(l.label, "Coalmine coal chute");
+    assert.strictEqual(l.spotFrom, "spout");
+    assert.deepStrictEqual([l.x, l.y], [5000, 120], "spot = the spout, not the chute base");
+    assert.strictEqual(l.key, "50,9", "calibration key from the chute base (stable)");
+    assert.strictEqual(l.stock.amount, 109);
+    // an industry-level chute finds its storage by storage_id
+    const w2 = coalWorld(CHUTE); w2.industries[0].storages[1].chutes = [];
+    assert.strictEqual(LD.loadersFrom(w2)[0].stock.amount, 109);
+});
+
+test("chutes: a swinging chute uses its base; educt chutes and loco supply points are left out", () => {
+    const swing = Object.assign({}, CHUTE, { aim_yaw: true });
+    const l = LD.loadersFrom(coalWorld(swing))[0];
+    assert.strictEqual(l.spotFrom, "base");
+    assert.deepStrictEqual([l.x, l.y], [5000, 900]);
+    const educt = coalWorld(Object.assign({}, CHUTE, { storage_id: "S8" }));
+    educt.industries[0].storages[1].chutes = [];
+    assert.strictEqual(LD.loadersFrom(educt).length, 0, "chute on the educt storage (unloading) is not a loader");
+    const tower = coalWorld(CHUTE); tower.industries[0].type = "BP_industry_coaltower_C";
+    assert.strictEqual(LD.loadersFrom(tower).length, 0, "coal tower fills tenders");
+    const both = coalWorld(CHUTE);
+    both.industries[0].storages[1].cranes = [Object.assign({}, CRANE, { freight_type: "Coal", x: 7000 })];
+    const kinds = LD.loadersFrom(both).map((x) => x.kind + ":" + x.label).sort();
+    assert.deepStrictEqual(kinds, ["chute:Coalmine coal chute", "crane:Coalmine coal crane"]);
+});
+
+test("chutes: hopper cars take coal and are spotted under the spout", () => {
+    const cars = hoppers(3000);
+    const w = coalWorld(CHUTE);
+    const l = LD.loadersFrom(w)[0];
+    assert.ok(LD.accepts(cars[2], "Coal").ok, "hopperBB takes Coal (loadable)");
+    assert.strictEqual(LD.capOf(cars[2], "Coal"), 10);
+    const f = LD.footOf(G, l, states(0));
+    assert.ok(f && Math.abs(f.x - 5000) < 2, "spout projected onto the track");
+    const b = LD.buildSpot(P(cars, { world: w, loader: l, cargo: "Coal" }));
+    assert.ok(!b.error, b.error);
+    assert.match(b.text, /^Spotting car 1 of 3 at Coalmine coal chute/);
+    assert.strictEqual(b.args.tol_cm, 150);
+    // a hopper loaded with iron ore is skipped for coal
+    cars[2].freight_type = "IronOre"; cars[2].freight_amount = 4;
+    const b2 = LD.buildSpot(P(cars, { world: w, loader: l, cargo: "Coal" }));
+    assert.match(b2.text, /car 1 of 2/);
+});
+
+test("UI: chute popup rows and square marker", () => {
+    const cars = hoppers(3000);
+    const u = loadUi({ cars: cars });
+    Object.assign(u.world, coalWorld(CHUTE));
+    const panel = u.doc.createElement("div");
+    const rows = [];
+    const l = u.ui.loaders()[0];
+    u.ui.addLoaderPanel(panel, l, (p, k, v) => rows.push(k + "=" + v));
+    assert.ok(rows.indexOf("Chute=idle") >= 0, rows.join("|"));
+    assert.ok(rows.indexOf("Spot point=under the spout") >= 0, rows.join("|"));
+    assert.ok(rows.some((r) => /^Track=beside the chute/.test(r)), rows.join("|"));
+    assert.ok(btn(panel, "Spot coal") && !btn(panel, "Spot coal").disabled);
+    assert.ok(all(panel, (n) => n.textContent === "Chute spotting").length === 1);
 });

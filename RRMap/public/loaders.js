@@ -40,6 +40,7 @@
     var CARGO_LABELS = { CordWood: "Cordwood", FireWood: "Firewood", IronOre: "Iron ore", RawIron: "Raw iron", SteelPipe: "Steel pipes",
         CrateTools: "Tool crates", OilBarrel: "Oil barrels", CrudeOil: "Crude oil", SeedPallet: "Seed pallets", StrawBale: "Straw bales",
         DrinkingWater: "Drinking water", GoldOre: "Gold ore", RefinedGold: "Refined gold", GoldIngot: "Gold ingots", Log: "Logs", Beam: "Beams", Rail: "Rails" };
+    var SUPPLY_RE = /watertower|coaltower|woodrick|sandhouse|waterwell_loco/i;
     function cargoLabel(c) { return c == null ? "" : (CARGO_LABELS[c] || String(c)); }
     function cargoColor(c) { return CARGO_COLORS[c] || "#e0e0e0"; }
 
@@ -115,25 +116,55 @@
                 seen[cr.id] = true;
                 rows.push({ cr: cr, st: null });
             });
+            // XZX-49: chutes (coal mine, iron ore mine, ...) load cars too. Loco supply points (water towers, coal
+            // tower, wood rick, sand house) fill tenders, not cars, so they are left out.
+            if (!SUPPLY_RE.test(String(ind.type || ""))) {
+                var stById = {};
+                (ind.storages || []).forEach(function (st) { if (st && st.id != null) stById[st.id] = st; });
+                var chutes = [];
+                (ind.storages || []).forEach(function (st) { (st && st.chutes || []).forEach(function (c) { chutes.push({ c: c, st: st }); }); });
+                (ind.chutes || []).forEach(function (c) { chutes.push({ c: c, st: null }); });
+                chutes.forEach(function (o) {
+                    var c = o.c;
+                    if (!c || c.id == null || seen[c.id] || !hasPos(c)) return;
+                    var st = o.st || (c.storage_id != null ? stById[c.storage_id] : null) || null;
+                    if (st && st.role && st.role !== "product") return;
+                    seen[c.id] = true;
+                    rows.push({ cr: c, st: st, chute: true });
+                });
+            }
             rows.forEach(function (r) {
                 var cargo = r.cr.freight_type && r.cr.freight_type !== "None" ? r.cr.freight_type : (r.st && r.st.type) || null;
-                per[cargo] = (per[cargo] || 0) + 1;
-                r.n = per[cargo];
+                var pk = (r.chute ? "c:" : "k:") + cargo;
+                per[pk] = (per[pk] || 0) + 1;
+                r.n = per[pk];
+                r.pk = pk;
                 r.cargo = cargo;
             });
             rows.forEach(function (r) {
                 var cr = r.cr;
-                var many = per[r.cargo] > 1;
+                var many = per[r.pk] > 1;
+                var p = r.chute ? chuteSpot(cr) : { x: num(cr.x), y: num(cr.y), z: num(cr.z) || 0, from: "crane" };
                 out.push({
-                    id: cr.id, key: keyOf(cr), cls: cr["class"] || "", cargo: r.cargo,
-                    x: num(cr.x), y: num(cr.y), z: num(cr.z) || 0, yaw: num(cr.yaw),
-                    working: cr.working === true, loadCap: num(cr.load_cap), loadCapMax: num(cr.load_cap_max), rayFwd: num(cr.ray_fwd_cm),
+                    id: cr.id, key: keyOf(cr), kind: r.chute ? "chute" : "crane", cls: cr["class"] || "", cargo: r.cargo,
+                    x: p.x, y: p.y, z: p.z, yaw: num(cr.yaw), spotFrom: p.from,
+                    working: r.chute ? cr.loading === true : cr.working === true,
+                    loadCap: num(cr.load_cap), loadCapMax: num(cr.load_cap_max), rayFwd: num(cr.ray_fwd_cm),
+                    aimable: r.chute ? cr.aim_yaw === true : false,
                     industryId: ind.id, industryName: name, stock: stockOf(r.st),
-                    label: name + " " + cargoLabel(r.cargo).toLowerCase() + " crane" + (many ? " " + String.fromCharCode(64 + r.n) : "")
+                    label: name + " " + cargoLabel(r.cargo).toLowerCase() + (r.chute ? " chute" : " crane") + (many ? " " + String.fromCharCode(64 + r.n) : "")
                 });
             });
         });
         return out;
+    }
+    // XZX-49: where a chute drops its load. A fixed chute: the spout (EndLocationMeshComp) as the export read it.
+    // A chute that can swing (bEnableYaw): its base, because the spout is wherever the last player left it; the base
+    // projected onto the track is the neutral point (calibrate per chute if the spout lands elsewhere).
+    function chuteSpot(c) {
+        var sx = num(c.spout_x), sy = num(c.spout_y);
+        if (c.aim_yaw !== true && sx != null && sy != null) return { x: sx, y: sy, z: num(c.spout_z) || 0, from: "spout" };
+        return { x: num(c.x), y: num(c.y), z: num(c.z) || 0, from: "base" };
     }
     // A key that survives a game restart (object ids do not): the crane position to the metre.
     function keyOf(p) { return Math.round(Number(p.x) / 100) + "," + Math.round(Number(p.y) / 100); }
@@ -358,7 +389,7 @@
         if (!foot) return { error: "No track near this loader." };
         var best = null, bd = Infinity;
         (o.consist || []).forEach(function (c) { if (isFreightCar(c) && hasPos(c)) { var dd = d2(c, foot); if (dd < bd) { bd = dd; best = c; } } });
-        if (!best || bd > BIAS_MAX_CM) return { error: "Stop the car you just loaded under the crane first (no car within " + ft(BIAS_MAX_CM) + " of it)." };
+        if (!best || bd > BIAS_MAX_CM) return { error: "Stop the car you just loaded at the loader first (no car within " + ft(BIAS_MAX_CM) + " of it)." };
         var cs = R.snap(o.graph, best.x, best.y, { maxDist: 800, stateOf: o.stateOf });
         if (!cs) return { error: "That car is not on the track." };
         var fw = R.walkFrom(o.graph, foot, 1, BIAS_MAX_CM, o.stateOf, cs);

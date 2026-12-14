@@ -131,6 +131,27 @@ return function(scripts_dir, sc)
         industries[1] = mkobj("Industry_C", { X = 5.0, Y = 6.0, Z = 7.0, Yaw = 0.0, IndustryName = "Sawmill", mystorageproducts1 = st })
     end
 
+    if sc.chutes then
+        -- XZX-49: a coal mine: product storage (Coal) with a fixed chute on the storage, and an aimable chute on
+        -- the industry (FreightStorageParent = that storage). The spout is a component with a world location.
+        local function spout(x, y, z)
+            local c = mkobj("StaticMeshComponent", {})
+            rawset(c, "K2_GetComponentLocation", function() counts.method = counts.method + 1; return { X = x, Y = y, Z = z } end)
+            return c
+        end
+        local ch1 = mkobj("BP_chute_coalmine_C", { X = 20000.0, Y = 900.0, Z = 500.0, Yaw = 90.0, TypeOfFreight = 5,
+            bEnableYaw = false, bEnablePitch = false, bIsCurrentlyLoading = false, EndLocationMeshComp = spout(20000.0, 120.0, 420.0) })
+        local cst = mkobj("BP_storage_product_coal_C", { HoldableFreightTypes = mkarr({ 5 }), CurrentItemsNum = 109.0, MaxItemsNum = 750.0,
+            bUnlimitedStorage = false, Mychute1 = ch1 })
+        local ch2 = mkobj("BP_chute_CoalTower_C", { X = 23000.0, Y = 700.0, Z = 600.0, Yaw = 0.0, TypeOfFreight = 5,
+            bEnableYaw = true, bEnablePitch = true, bIsCurrentlyLoading = true, FreightStorageParent = cst,
+            EndLocationMeshComp = spout(23000.0, 300.0, 450.0) })
+        local est = mkobj("BP_storage_educt_beam_C", { HoldableFreightTypes = mkarr({ 11 }), CurrentItemsNum = 1.0, MaxItemsNum = 30.0,
+            bUnlimitedStorage = false, Mychute1 = mkobj("BP_chute_unload_C", { X = 1.0, Y = 1.0, TypeOfFreight = 11 }) })
+        industries[#industries + 1] = mkobj("BP_industry_coalmine_C", { X = 21000.0, Y = 2000.0, Z = 0.0, Yaw = 0.0, IndustryName = "Coalmine",
+            mystorageproducts1 = cst, mystorageeducts1 = est, Mychute1 = ch2, Mychute2 = ch1 })
+    end
+
     function FindAllOf(name)
         counts.find = counts.find + 1
         local src = ({ arrGameModeBase = { gm }, Framecar = frames, SCharacter = players, SplineTrack = tracks, Industry = industries })[name]

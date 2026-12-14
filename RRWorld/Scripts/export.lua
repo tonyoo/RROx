@@ -59,6 +59,8 @@ local STORAGE_SLOTS = {
 }
 
 local CRANE_SLOTS = { "Mycrane1", "Mycrane2", "Mycrane3" }
+-- XZX-49: chutes (coal mine, iron ore mine, coal tower ...) hang off AStorage and AIndustry the same way.
+local CHUTE_SLOTS = { "Mychute1", "Mychute2", "Mychute3", "Mychute4" }
 
 -- AFreight keeps one capacity per cargo (MaxFreight<Name>); maxfreight is the generic fallback.
 local FREIGHT_MAX_FIELDS = {
@@ -91,6 +93,7 @@ return function(config, util, ipc)
         frame_cache = {},     -- id -> { S = static fields of a plain car, next = tick to re-read, seen = tick }
         load_cache = {},      -- XZX-46: car class -> { list = LoadableFreight names, caps = omap cargo -> capacity, next = export }
         crane_cache = {},     -- XZX-46: crane id -> { ray = RayCastOffsetForward, capmax = CraneLoadCapacityMax }
+        chute_cache = {},     -- XZX-49: chute id -> { cls, ftype, yaw_on, pitch_on, storage, endc }
         frame_stagger = 0,
         frames_list = nil, frames_cls = nil, frames_next = 0,
         gm = nil, gm_n = 0,
@@ -483,6 +486,68 @@ return function(config, util, ipc)
         })
     end
 
+    -- XZX-49: a chute, read-only. Fixed facts (class, cargo, whether it can be aimed, its storage, the spout
+    -- component) are read once per chute; position, the spout's world position and bIsCurrentlyLoading are read
+    -- with the rest of the industry group (every industry_interval_seconds).
+    local function index_of_xyz(o, k) return o[k] end
+    local function comp_pos(comp)
+        if not comp then return nil end
+        local ok, loc = pcall(function() return comp:K2_GetComponentLocation() end)
+        if not ok or loc == nil then return nil end
+        local okx, x = pcall(index_of_xyz, loc, "X")
+        local oky, y = pcall(index_of_xyz, loc, "Y")
+        local okz, z = pcall(index_of_xyz, loc, "Z")
+        if not (okx and type(x) == "number" and oky and type(y) == "number") then return nil end
+        return x, y, (okz and type(z) == "number") and z or 0
+    end
+    local function export_chute(obj, storage_id)
+        local id = util.id_of(obj)
+        if not id then return nil end
+        local C = state.chute_cache[id]
+        if not C then
+            C = {
+                cls = util.class_name(obj),
+                ftype = freight_name(util.read_enum(obj, "TypeOfFreight")),
+                yaw_on = util.read_bool_opt(obj, "bEnableYaw"),
+                pitch_on = util.read_bool_opt(obj, "bEnablePitch"),
+                storage = util.link_id(obj, "FreightStorageParent"),
+                endc = util.child(obj, "EndLocationMeshComp"),
+            }
+            state.chute_cache[id] = C
+        end
+        local x, y, z, yaw = pos_fields(obj)
+        local sx, sy, sz = nil, nil, nil
+        if C.endc then
+            if util.alive(C.endc) then sx, sy, sz = comp_pos(C.endc) else C.endc = nil end
+        end
+        return util.omap({
+            { "id", id },
+            { "kind", "chute" },
+            { "class", C.cls },
+            { "freight_type", C.ftype },
+            { "x", x }, { "y", y }, { "z", z },
+            { "yaw", yaw },
+            { "spout_x", sx }, { "spout_y", sy }, { "spout_z", sz },
+            { "loading", util.read_bool_opt(obj, "bIsCurrentlyLoading") },
+            { "aim_yaw", C.yaw_on },
+            { "aim_pitch", C.pitch_on },
+            { "storage_id", C.storage or storage_id },
+        })
+    end
+    local function collect_chutes(obj, list, seen, storage_id)
+        for _, slot in ipairs(CHUTE_SLOTS) do
+            local chute = util.child(obj, slot)
+            if chute then
+                local cid = util.id_of(chute)
+                if cid and not seen[cid] then
+                    seen[cid] = true
+                    local ok, row = pcall(export_chute, chute, storage_id)
+                    if ok and row then list[#list + 1] = row end
+                end
+            end
+        end
+    end
+
     local function export_storage(role, obj, seen_cranes)
         local id = util.id_of(obj)
         if not id then return nil end
@@ -500,7 +565,7 @@ return function(config, util, ipc)
         local holds = freight_list(obj, "HoldableFreightTypes")
         local stype = util.read_text(obj, "storagetype")
         if stype == "" and #holds > 0 then stype = holds[1] end
-        return util.omap({
+        local row = util.omap({
             { "role", role },
             { "id", id },
             { "type", stype },
@@ -510,6 +575,14 @@ return function(config, util, ipc)
             { "unlimited", util.read_bool(obj, "bUnlimitedStorage") },
             { "cranes", cranes },
         })
+        -- XZX-49: chutes only on product storages (an educt chute would unload, which spotting does not do);
+        -- the key is left out when there are none so crane-only worlds export exactly as before.
+        if role == "product" then
+            local chutes = util.arr({})
+            collect_chutes(obj, chutes, seen_cranes, id)
+            if #chutes > 0 then row.kvs[#row.kvs + 1] = { "chutes", chutes } end
+        end
+        return row
     end
 
     local function export_industry(obj, seen_cranes)
@@ -526,6 +599,7 @@ return function(config, util, ipc)
                 if row then storages[#storages + 1] = row end
             end
         end
+        local chutes = util.arr({})
         for i = 1, #storages do
             local kvs = storages[i].kvs
             for k = 1, #kvs do
@@ -534,10 +608,16 @@ return function(config, util, ipc)
                     for c = 1, #list do
                         cranes[#cranes + 1] = list[c]
                     end
+                elseif kvs[k][1] == "chutes" then
+                    local list = kvs[k][2]
+                    for c = 1, #list do
+                        chutes[#chutes + 1] = list[c]
+                    end
                 end
             end
         end
-        return util.omap({
+        collect_chutes(obj, chutes, seen_cranes, nil)   -- XZX-49: chutes on the industry itself (FreightStorageParent names the storage)
+        local row = util.omap({
             { "id", id },
             { "type", util.class_name(obj) },
             { "name", util.read_text(obj, "IndustryName") },
@@ -545,6 +625,8 @@ return function(config, util, ipc)
             { "storages", storages },
             { "cranes", cranes },
         })
+        if #chutes > 0 then row.kvs[#row.kvs + 1] = { "chutes", chutes } end
+        return row
     end
 
     local function facility_kind(obj)
@@ -795,6 +877,7 @@ return function(config, util, ipc)
         state.frame_cache = {}
         state.load_cache = {}
         state.crane_cache = {}
+        state.chute_cache = {}
         state.frames_list, state.frames_cls, state.frames_next = nil, nil, 0
         state.gm, state.gm_n = nil, 0
         state.group, state.group_at = nil, 0
