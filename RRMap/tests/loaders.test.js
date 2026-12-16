@@ -633,3 +633,48 @@ test("XZX-59 stale load data does not loop: a car seen full is not chosen again"
     const p2 = LD.plan(P(cars, { mode: "next", seen }));
     assert.strictEqual(p2.car.id, "C2");
 });
+
+// ---- XZX-59b: chute spotting, Move next car after the train moved ----
+// The map replaces world.frames with new objects on every snapshot. A spotting box keeps the train it was
+// drawn with, so a press must re-read the live frames, not plan from where the train stood when the box opened.
+test("XZX-59b chute: Move next car plans from the live train position after the train moved", () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "public", "loaders-ui.js"), "utf8");
+    const mem = {};
+    const ls = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+    const win = { RailLoaders: LD, RailRoute: R, RailAutopilot: require("../public/autopilot.js"), localStorage: ls };
+    const doc = fakeDom();
+    new Function("window", "document", "setInterval", "localStorage", src)(win, doc, () => 0, ls);
+    let cars = hoppers(4000);          // C1 at 3000, chute spout at 5000
+    const world = Object.assign(coalWorld(CHUTE), { features: { autopilot: true, engines: true }, frames: cars });
+    const sent = [];
+    const ui = win.RailLoadersUI.create({
+        getWorld: () => world, getTracks: () => yard(),
+        frameById: (id) => world.frames.find((c) => c.id === id) || null, frameTitle: (f) => f.id,
+        consistOf: (f) => ({ cars: world.frames, lead: world.frames[0] }), canCommand: () => true,
+        features: () => world.features, setHint() {}, redraw() {}, layerOn: () => true,
+        trainFor: () => ({ frameId: "L1", why: "followed" }), autopilotRole: () => ({ local: true, role: "full" }),
+        sendCommand: (cmd, args, o) => { sent.push({ cmd, args }); if (o && o.onAck) o.onAck({ ok: true }); },
+    });
+    const chute = ui.loaders().filter((l) => l.kind === "chute")[0];
+    const panel = doc.createElement("div");
+    ui.addLoaderPanel(panel, chute, () => {});
+    btn(panel, "Spot coal").listeners.click();
+    assert.strictEqual(sent.length, 1, "spot sends a move");
+    const box = panel;   // the spotting box is drawn in the same popup and stays open while the train moves
+    // new snapshot: every frame is a new object; the train has moved so C1 is at the spout (loco 6000), C1 full
+    cars = hoppers(6000);
+    cars[2].freight_type = "Coal"; cars[2].freight_amount = 10;
+    world.frames = cars;
+    ui.refresh();
+    const mv = btn(box, "Move next car");
+    assert.ok(mv && !mv.disabled);
+    mv.listeners.click();
+    assert.strictEqual(sent.length, 2, "Move next car sends a move");
+    const a = sent[1].args;
+    assert.strictEqual(a.id, "L1");
+    assert.ok(Math.abs(a.stop_cm - 500) < 10, "next car is one hopper (500 cm) on, stop_cm " + a.stop_cm);
+    assert.notStrictEqual(JSON.stringify(a.points), JSON.stringify(sent[0].args.points), "not the same route as the first spot");
+    const line = all(box, (n) => /spot-status/.test(n.className))[0];
+    assert.match(line.textContent, /^Car 1 is full/);
+    assert.match(resultOf(box), /Spotting car 2 of 3/);
+});
