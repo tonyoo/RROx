@@ -167,20 +167,37 @@
                 r.appendChild(x);
                 body.appendChild(r);
             });
-            body.appendChild(el("h3", null, "Sessions (" + state.sessions.length + ")"));
-            if (!state.sessions.length) body.appendChild(el("p", "share-note", "Nobody is connected through a link."));
+            body.appendChild(el("h3", null, "Shared access (" + state.sessions.length + ")"));
+            if (!state.sessions.length) body.appendChild(el("p", "share-note", "Nobody has shared access right now."));
             state.sessions.forEach(function (s) {
                 var r = el("div", "share-row");
-                r.appendChild(el("span", "share-kind " + s.kind, s.kind));
-                r.appendChild(el("span", "share-grow", s.ip + ", seen " + ago(s.last_seen)));
+                r.appendChild(el("span", "share-kind " + s.kind, s.kind === "full" ? "full" : "view"));
+                var info = el("span", "share-grow", s.ip + ", seen " + ago(s.last_seen));
+                info.title = "IP " + s.ip + "\nJoined " + new Date(s.created).toLocaleString() + (s.ua ? "\n" + s.ua : "");
+                r.appendChild(info);
                 var x = el("button", null, "Revoke");
                 x.type = "button";
                 x.addEventListener("click", function () { revoke({ type: "session", id: s.id }); });
                 r.appendChild(x);
                 body.appendChild(r);
             });
+            var mem = el("label", "share-remember");
+            var cb = el("input");
+            cb.type = "checkbox";
+            cb.id = "share-remember-ip";
+            cb.checked = state.remember_by_ip !== false;
+            cb.addEventListener("change", function () {
+                error = "";
+                postJson("/api/share/remember", { remember_by_ip: cb.checked }).then(refresh, function (e) { error = e.message; refresh(); });
+            });
+            mem.appendChild(cb);
+            mem.appendChild(document.createTextNode(" Remember by IP"));
+            body.appendChild(mem);
+            body.appendChild(el("p", "share-note", "On: a visitor who used a link gets their access back by reopening the map, even if their browser lost the cookie. Everyone behind the same router or IP (same household, office or mobile network) shares that access, so turn this off if that matters. Off: only the browser that opened the link gets it back."));
             if (state.invites.length || state.sessions.length) {
-                var all = el("button", "danger", "Revoke everything");
+                var all = el("button", "danger", "Reset all shared access");
+                all.id = "share-reset-all";
+                all.title = "Ends every shared session and cancels unused links";
                 all.type = "button";
                 all.addEventListener("click", function () { revoke({ all: true }); });
                 body.appendChild(all);

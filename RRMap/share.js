@@ -2,6 +2,9 @@
 //   - The host (localhost) makes one-time "view" or "full" links.
 //   - The first redeem swaps the token for a session cookie and burns the token.
 //   - Tokens and sessions live in memory only, so every map restart wipes all of them.
+//   - XZX-57: a redeemed session can be picked up again after the visitor closes and reopens the browser:
+//     by its cookie, or (host setting "Remember by IP", default on) by the same client IP. Still memory only.
+//     Sessions are wiped when the game restarts or the world is reloaded (server.js watches world.json).
 //   - Remote access is off unless rrmap.json {"remote": true} (or RRMAP_REMOTE=1): the server then binds
 //     127.0.0.1 and nothing but this PC can connect.
 "use strict";
@@ -58,7 +61,10 @@ function createShare(opts) {
 
     const invites = new Map();   // id -> {id, kind, token, created, expires, note}
     const byToken = new Map();   // sha256(token) -> id
-    const sessions = new Map();  // secret -> {id, kind, created, ip, inviteId, streams:Set, lastSeen}
+    const sessions = new Map();  // secret -> {id, kind, created, ip, ua, inviteId, streams:Set, lastSeen}
+    const bySecretHash = new Map(); // sha256(secret) -> secret
+    const byIp = new Map();      // ip -> secret of the newest session from that ip (XZX-57 IP fallback)
+    let rememberIp = opts.rememberIp !== false;   // XZX-57: host setting, default on
     const fails = new Map();     // ip -> [timestamps]
     let counter = 0;
 
@@ -86,19 +92,32 @@ function createShare(opts) {
     }
 
     function sessionFor(req) {
-        const secret = parseCookies(req)[COOKIE];
-        if (!secret) return null;
-        const s = sessions.get(secret);
-        if (s) s.lastSeen = Date.now();
-        return s || null;
+        const cookie = parseCookies(req)[COOKIE];
+        if (!cookie) return null;
+        const secret = bySecretHash.get(hash(cookie));
+        const s = secret ? sessions.get(secret) : null;
+        if (s) { s.lastSeen = Date.now(); return { s: s, secret: secret }; }
+        return null;
     }
 
-    // {local, kind: "full" | "view" | null, session}
+    // XZX-57: {local, kind: "full" | "view" | null, session, setCookie}
+    // setCookie is the session secret to hand back when the session was restored by IP (no valid cookie).
     function authorize(req) {
         if (isLocal(req)) return { local: true, kind: "full", session: null };
         if (!remote) return { local: false, kind: null, session: null };
-        const s = sessionFor(req);
-        return { local: false, kind: s ? s.kind : null, session: s };
+        const hit = sessionFor(req);
+        if (hit) return { local: false, kind: hit.s.kind, session: hit.s };
+        if (rememberIp) {
+            const ip = peerIp(req);
+            const secret = byIp.get(ip);
+            const s = secret ? sessions.get(secret) : null;
+            if (s) {
+                s.lastSeen = Date.now();
+                log("session " + s.id + " (" + s.kind + ") restored by IP from " + ip + " at " + new Date().toISOString());
+                return { local: false, kind: s.kind, session: s, setCookie: secret, restored: "ip" };
+            }
+        }
+        return { local: false, kind: null, session: null };
     }
 
     function createInvite(kind) {
@@ -122,7 +141,7 @@ function createShare(opts) {
     }
 
     // Burns the token. Returns {secret, session} or null.
-    function redeem(token, ip) {
+    function redeem(token, ip, ua) {
         if (failedTooOften(ip)) return { limited: true };
         const inv = /^[A-Za-z0-9_-]{20,64}$/.test(String(token)) ? peekInvite(token) : null;
         if (!inv) { noteFail(ip); return null; }
@@ -131,9 +150,11 @@ function createShare(opts) {
         byToken.delete(hash(inv.token));
         const secret = b64url(crypto.randomBytes(32));
         const now = Date.now();
-        const s = { id: nextId("S"), kind: inv.kind, created: now, lastSeen: now, ip: ip, inviteId: inv.id, streams: new Set() };
+        const s = { id: nextId("S"), kind: inv.kind, created: now, lastSeen: now, ip: ip, ua: String(ua || "").slice(0, 200), inviteId: inv.id, streams: new Set() };
         sessions.set(secret, s);
-        log("session " + s.id + " (" + s.kind + ") opened from " + ip + " with link " + inv.id);
+        bySecretHash.set(hash(secret), secret);
+        byIp.set(ip, secret);
+        log("session " + s.id + " (" + s.kind + ") opened from " + ip + " with link " + inv.id + " at " + new Date(now).toISOString());
         return { secret: secret, session: s };
     }
 
@@ -148,6 +169,12 @@ function createShare(opts) {
 
     function dropSession(secret, s) {
         sessions.delete(secret);
+        bySecretHash.delete(hash(secret));
+        if (byIp.get(s.ip) === secret) {
+            byIp.delete(s.ip);
+            // an older session from the same IP, if any, takes over the IP fallback
+            sessions.forEach(function (o, osecret) { if (o.ip === s.ip) byIp.set(s.ip, osecret); });
+        }
         s.streams.forEach(function (res) { try { res.destroy(); } catch (e) {} });
         s.streams.clear();
     }
@@ -164,7 +191,18 @@ function createShare(opts) {
         invites.clear();
         byToken.clear();
         sessions.forEach(function (s, secret) { dropSession(secret, s); });
+        byIp.clear();
         log("all links and sessions revoked");
+    }
+
+    // XZX-57: the game restarted or the world was reloaded: every shared session ends (open links stay).
+    function wipeSessions(reason) {
+        if (!sessions.size) return 0;
+        const n = sessions.size;
+        sessions.forEach(function (s, secret) { dropSession(secret, s); });
+        byIp.clear();
+        log("shared access wiped (" + reason + "): " + n + " session(s) ended at " + new Date().toISOString());
+        return n;
     }
 
     function attachStream(auth, res) {
@@ -174,7 +212,8 @@ function createShare(opts) {
     }
 
     function cookieHeader(secret) {
-        return COOKIE + "=" + secret + "; Path=/; HttpOnly; SameSite=Strict";
+        // XZX-57: Max-Age keeps the cookie when the browser is closed and reopened; Lax still keeps it off cross-site POSTs.
+        return COOKIE + "=" + secret + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000";
     }
 
     // ---- public address (for building the link the host copies) ----
@@ -221,13 +260,14 @@ function createShare(opts) {
             port: port,
             public: base,
             ttl_hours: ttlMs / 3600000,
-            warning: "Links and sessions die when the map restarts. A full link can run host commands in your game until it is revoked or the map restarts.",
+            remember_by_ip: rememberIp,
+            warning: "A visitor who used a link keeps their access when they close and reopen the browser. All shared access ends when RailLink restarts, when the game restarts or the world is reloaded, or when you reset it here. A full link can run host commands in your game until then.",
             forward: "Forward TCP " + port + " on your router to this PC and allow it in Windows Firewall. Do not forward the hub port (it stays on this PC).",
             invites: Array.from(invites.values()).map(function (i) {
                 return { id: i.id, kind: i.kind, created: i.created, expires: i.expires, url: linkUrl(base, i) };
             }),
             sessions: Array.from(sessions.values()).map(function (s) {
-                return { id: s.id, kind: s.kind, created: s.created, last_seen: s.lastSeen, ip: s.ip, streams: s.streams.size };
+                return { id: s.id, kind: s.kind, created: s.created, last_seen: s.lastSeen, ip: s.ip, ua: s.ua, streams: s.streams.size };
             }),
         };
     }
@@ -251,6 +291,9 @@ function createShare(opts) {
         revokeInvite: revokeInvite,
         revokeSession: revokeSession,
         revokeAll: revokeAll,
+        wipeSessions: wipeSessions,
+        get rememberIp() { return rememberIp; },
+        setRememberIp: function (on) { rememberIp = !!on; log("remember by IP " + (rememberIp ? "on" : "off")); },
         attachStream: attachStream,
         cookieHeader: cookieHeader,
         publicBase: publicBase,
@@ -285,7 +328,7 @@ function page(title, bodyHtml) {
 // The invite landing page. It does not redeem on GET (link previews and scanners fetch URLs), only on the button.
 function invitePage(token, inv) {
     if (!inv) {
-        return page("RailLink invite", "<h1>This link does not work</h1><p>It was already used, was revoked, expired, or the map was restarted. Ask for a new link.</p>");
+        return page("RailLink invite", "<h1>This link does not work</h1><p>It was already used, was revoked, expired, or RailLink was restarted. Ask for a new link.</p>");
     }
     const what = inv.kind === "full" ? "full control (you can run train commands)" : "view only";
     return page("RailLink invite", "<h1>RailLink map</h1><p>You were invited with <strong>" + what + "</strong>. This link works once.</p>" +
@@ -293,7 +336,7 @@ function invitePage(token, inv) {
 }
 
 function noAccessPage() {
-    return page("RailLink", "<h1>Invite needed</h1><p>Ask the host for a new invite link. Links stop working when the host restarts the map.</p>");
+    return page("RailLink", "<h1>Invite needed</h1><p>Ask the host for a new invite link. Shared access ends when the host restarts RailLink, restarts the game or reloads the world, or resets shared access.</p>");
 }
 
 module.exports = { createShare: createShare, invitePage: invitePage, noAccessPage: noAccessPage, httpError: httpError, isLoopbackAddr: isLoopbackAddr };

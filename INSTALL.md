@@ -50,11 +50,11 @@ Long sessions with UE4SS Lua mods slowly build up memory and hitches, and the 6 
 
 ### Sharing the map
 
-Invite links let a friend open the map. They are **off by default**: with nothing set, the map listens on 127.0.0.1 only. To turn them on, put `{"remote": true}` in `RRMap\rrmap.json` (next to `RailLink.exe` in the packaged copy) and restart the map; it then listens on all addresses. Click **Share** in the top bar (only you see it, on this PC) to make a **view** link (map and live data only) or a **full** link (same permissions as you, including every train command). Each link works once: opening it swaps it for a browser session. Links and sessions live in memory only, so **every map restart kills them all and you must send new links**.
+Invite links let a friend open the map. They are **off by default**: with nothing set, the map listens on 127.0.0.1 only. To turn them on, put `{"remote": true}` in `RRMap\rrmap.json` (next to `RailLink.exe` in the packaged copy) and restart the map; it then listens on all addresses. Click **Share** in the top bar (only you see it, on this PC) to make a **view** link (map and live data only) or a **full** link (same permissions as you, including every train command). Each link works once: opening it swaps it for a browser session. Each link works once, but a visitor who used one keeps their access (view or full) when they close and reopen the browser, without a new link: the browser keeps a cookie, and with **Remember by IP** on (the default, in the Share panel) the same IP address gets it back even if the cookie is gone. Shared access is kept in memory only. It ends when RailLink restarts, when the game restarts, when the game goes back to the menu or loads a world again, or when you revoke someone or press **Reset all shared access** in the Share panel. **Remember by IP caveat:** everyone behind the same router or IP address (same household, office or mobile network) shares that access; turn it off if that matters. The Share panel lists who has access (IP, permission, last seen) with a Revoke button for each.
 
 **Forward TCP 4732 on your router to this PC and allow it in Windows Firewall.** Do not forward 4733 (the hub stays on this PC). The Share panel builds the link with your public IP (detected, or `"public_host"` / `"public_port"` in `rrmap.json`); a home IP can change, so make new links if it does. The connection is plain HTTP.
 
-> **Warning:** a full link can run commands in your game as host until you revoke it in the Share panel or restart the map.
+> **Warning:** a full link can run commands in your game as host until you revoke it in the Share panel, reset shared access, restart RailLink, or the game restarts or reloads the world.
 
 ### Top bar and Settings
 

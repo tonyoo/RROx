@@ -125,7 +125,7 @@
         api("invite", { kind: kind }).then(function (r) {
             $("invite").hidden = false;
             $("invite-url").value = r.url;
-            $("invite-note").textContent = (kind === "full" ? "Full control: can run commands in your game. " : "View only. ") + "Works once; expires " + new Date(r.expires).toLocaleString() + ". Links die when RailLink stops.";
+            $("invite-note").textContent = (kind === "full" ? "Full control: can run commands in your game. " : "View only. ") + "Works once; expires " + new Date(r.expires).toLocaleString() + ". Access ends when RailLink stops, or when the game restarts or reloads the world.";
             say("");
         }).catch(function (e) { say(e.message, "bad"); });
     }

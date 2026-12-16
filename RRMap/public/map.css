@@ -740,3 +740,4 @@ label.theme-dim { display: grid; grid-template-columns: auto 1fr 40px; align-ite
 label.theme-dim input { width: 100%; }
 label.theme-dim.inactive { opacity: 0.5; }
 label.theme-dim output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.share-remember { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; }

@@ -581,3 +581,12 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
   restart from the window (same token, window reconnects, background mode), Quit. Box browser check: window populated, light/dark, Quit shows
   "RailLink is off", a map tab shows the overlay after `--stop`.
 - Checklist 219-229.
+
+## Shared access after closing the browser (XZX-57, 2026-12-16)
+- Sessions stay in memory only (`RRMap/share.js`); nothing is written to disk. A RailLink restart ends all of them.
+- The session cookie `rl_session` is now `HttpOnly; SameSite=Lax; Max-Age=2592000`, so it survives closing and reopening the browser. Cookie secrets are looked up by sha256.
+- IP fallback: each session records its client IP (socket address; X-Forwarded-For is not trusted, same as before) and user agent. With "Remember by IP" on (default), a request without a valid cookie from an IP that has a session gets that session back and receives the cookie again. Host setting: `POST /api/share/remember {remember_by_ip}` (localhost only), saved as `share_remember_ip` in `rrmap.json`. Caveat: everyone behind the same router / IP shares that access.
+- Redeem and IP restore are logged with IP and time (`share: session S1 (view) opened from ... at ...`, `... restored by IP from ...`).
+- Wipe while RailLink keeps running (`observeWorld` in `server.js`, fed by `noteWorld` from the files watcher / hub and a 2 s read of world.json, stale snapshots ignored): a new `boot_id` (RRWorld makes one per game start), the game going back to the menu (`in_menu`) or a world loading (`grace`) after a world was loaded, or the level changing. Loading the first world after the game starts in the menu does not wipe. Unused invite links are not wiped by this.
+- Share panel (`share-ui.js`): "Shared access" list (IP, permission, last seen, tooltip with join time and user agent) with Revoke per session, "Reset all shared access" (revokes all sessions and unused links), and the Remember by IP checkbox with the caveat.
+- Localhost host access unchanged. Tests: `RRMap/tests/share_sessions.test.js` (47 checks). Checklist 230-236.

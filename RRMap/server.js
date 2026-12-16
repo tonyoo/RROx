@@ -47,6 +47,7 @@ const share = createShare({
     publicHost: process.env.RRMAP_PUBLIC_HOST || SETTINGS.public_host,
     publicPort: process.env.RRMAP_PUBLIC_PORT || SETTINGS.public_port,
     linkTtlHours: SETTINGS.invite_ttl_hours,
+    rememberIp: SETTINGS.share_remember_ip !== false,   // XZX-57: default on
     log: function (m) { console.log("share: " + m); },
 });
 const IPC = (function () {
@@ -305,8 +306,57 @@ function activeTransport() {
 
 function noteWorld(d, via) {
     lastWorldSeen = { seq: d.seq, t: d.t, boot_id: d.boot_id, via: via, at: Date.now() };
+    observeWorld(d, false);   // XZX-57
     ssePush("world", { seq: d.seq, t: d.t, via: via });
 }
+
+// ---- XZX-57: shared access ends when the game restarts or the world is reloaded --------------------
+// Read from world.json (files bridge or hub):
+//   - boot_id changes: the exporter makes a new random boot_id every time the game (UE4SS / RRWorld) starts.
+//   - the game goes back to the menu (in_menu) after a world was loaded in this game run.
+//   - a world starts loading (grace) after a world was loaded: a save / world was loaded again.
+//   - the level changes from one loaded world to another.
+// A stale bridge (game closed) does not wipe by itself; the next fresh snapshot shows the new boot_id.
+// RailLink restarting wipes everything anyway, because sessions live only in memory.
+const worldSeen = { boot: null, level: null, loaded: false, menuSinceLoad: false };
+function observeWorld(d, stale) {
+    if (!d || typeof d !== "object" || stale) return;
+    const boot = d.boot_id ? String(d.boot_id) : null;
+    const level = d.level ? String(d.level) : "";
+    const menu = !!d.in_menu;
+    const grace = !!d.grace;
+    let reason = null;
+    if (boot && worldSeen.boot && boot !== worldSeen.boot) reason = "game restarted";
+    else if (!menu && !grace && level && worldSeen.loaded && worldSeen.level && level !== worldSeen.level && boot === worldSeen.boot) reason = "level changed to " + level;
+    else if ((menu || grace) && worldSeen.loaded) reason = menu ? "game went back to the menu" : "world loaded again";
+    if (reason) share.wipeSessions(reason);
+    if (boot && boot !== worldSeen.boot) {
+        worldSeen.boot = boot;
+        worldSeen.loaded = false;
+        worldSeen.level = null;
+        worldSeen.menuSinceLoad = false;
+    }
+    if (menu || grace) {
+        worldSeen.loaded = false;   // the next live snapshot starts a new loaded world
+        if (menu) worldSeen.menuSinceLoad = true;
+    } else if (!grace && level) {
+        worldSeen.loaded = true;
+        worldSeen.level = level;
+        worldSeen.menuSinceLoad = false;
+    }
+}
+// Files bridge: also look at world.json directly every 2 s, so a menu or load snapshot that the watcher
+// skipped (torn read, several writes between polls) is still seen. Stale snapshots are ignored.
+function pollWorldForShare() {
+    try {
+        const snap = readSnapshot("world.json");
+        if (!snap || snap.missing || snap.torn || snap.error || !snap.data) return;
+        const t = Number(snap.data.t);
+        if (Number.isFinite(t) && Math.floor(Date.now() / 1000) - t > STALE_SECONDS) return;
+        observeWorld(snap.data, false);
+    } catch (e) {}
+}
+setInterval(pollWorldForShare, 2000).unref();
 
 const watcher = new bridge.BridgeWatcher({ pollMs: 1000 });
 watcher.on("world", function (d) { if (!hubActive()) noteWorld(d, "files"); });
@@ -452,7 +502,7 @@ function settingsView() {
         env_public_port: !!process.env.RRMAP_PUBLIC_PORT,
         file: SETTINGS_FILE,
         file_error: fileError,
-        forward: "Forward TCP " + PORT + " and allow it in Windows Firewall. Links reset when the map restarts.",
+        forward: "Forward TCP " + PORT + " and allow it in Windows Firewall. Shared access ends when RailLink restarts, or when the game restarts or the world is reloaded.",
     };
 }
 
@@ -581,6 +631,8 @@ const server = http.createServer(async function (req, res) {
     try {
         const url = new URL(req.url, "http://127.0.0.1");
         const auth = share.authorize(req);
+        // XZX-57: restored by IP: give the browser the session cookie back.
+        if (auth.setCookie) res.setHeader("Set-Cookie", share.cookieHeader(auth.setCookie));
         // Invite landing page: a GET only shows a button (link previews must not burn the token); the POST redeems.
         if (req.method === "GET" && url.pathname.indexOf("/invite/") === 0) {
             const tok = url.pathname.slice(8);
@@ -590,7 +642,7 @@ const server = http.createServer(async function (req, res) {
         }
         if (req.method === "POST" && url.pathname === "/invite/redeem") {
             const text = await readBody(req);
-            const got = share.redeem(new URLSearchParams(text).get("token") || "", share.peerIp(req));
+            const got = share.redeem(new URLSearchParams(text).get("token") || "", share.peerIp(req), req.headers["user-agent"]);
             if (got && got.secret) {
                 res.writeHead(303, { "Location": "/", "Set-Cookie": share.cookieHeader(got.secret), "Cache-Control": "no-store" });
                 res.end();
@@ -629,6 +681,19 @@ const server = http.createServer(async function (req, res) {
             if (!auth.local) throw httpError(403, "host only");
             if (req.method === "GET" && url.pathname === "/api/share") {
                 sendJson(res, 200, await share.state());
+                return;
+            }
+            if (req.method === "POST" && url.pathname === "/api/share/remember") {
+                // XZX-57: host setting "Remember by IP" (saved in rrmap.json as share_remember_ip).
+                checkLocalWrite(req);
+                let body;
+                try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { throw new Error("bad json"); }
+                if (!body || typeof body.remember_by_ip !== "boolean") throw httpError(400, "remember_by_ip must be true or false");
+                const doc = readSettingsDoc();
+                doc.share_remember_ip = body.remember_by_ip;
+                writeSettingsDoc(doc);
+                share.setRememberIp(body.remember_by_ip);
+                sendJson(res, 200, { ok: true, remember_by_ip: share.rememberIp });
                 return;
             }
             if (req.method === "POST" && (url.pathname === "/api/share/invite" || url.pathname === "/api/share/revoke")) {
@@ -794,7 +859,7 @@ server.listen(PORT, HOST, function () {
     boundPort = server.address() && server.address().port;
     console.log("RailLink map at http://" + (REMOTE ? "127.0.0.1" : HOST) + ":" + PORT + "/");
     if (REMOTE) {
-        console.log("REMOTE ACCESS IS ON (listening on " + HOST + ":" + PORT + "). Only people with an invite link get in; links die when this restarts.");
+        console.log("REMOTE ACCESS IS ON (listening on " + HOST + ":" + PORT + "). Only people with an invite link get in; shared access ends when this restarts or the game restarts / reloads the world.");
         console.log("A full link can run host commands in your game until it is revoked or the map restarts.");
     }
     console.log("Bridge " + bridgeDir() + (process.env.RRMAP_BRIDGE ? "" : " (XZX-53: %APPDATA%\\RailLink, falls back to %APPDATA%\\RROxBridge while the old RRWorld writes there)"));

@@ -91,7 +91,7 @@
             if (document.activeElement !== host) host.value = doc.public_host || "";
             if (document.activeElement !== port) port.value = doc.public_port == null ? "" : String(doc.public_port);
             port.placeholder = String(doc.port);
-            note.textContent = doc.forward || ("Forward TCP " + doc.port + " and allow it in Windows Firewall. Links reset when the map restarts.");
+            note.textContent = doc.forward || ("Forward TCP " + doc.port + " and allow it in Windows Firewall. Shared access ends when RailLink restarts, or when the game restarts or the world is reloaded.");
             envNote.hidden = !doc.env_remote;
             if (doc.env_remote) envNote.textContent = "The RRMAP_REMOTE environment variable forces remote access on, so this switch cannot turn it off.";
             if (doc.file_error) status.textContent = doc.file_error;

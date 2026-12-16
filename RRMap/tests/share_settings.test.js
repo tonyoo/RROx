@@ -100,7 +100,7 @@ const post = (port, body, host) => rq(host || "127.0.0.1", port, "/api/share/set
     let r = await rq("127.0.0.1", port, "/api/share/settings");
     check("GET settings from localhost works", r.status === 200 && r.json && r.json.remote === false, r.status + " " + r.body);
     check("default is remote off, bound to 127.0.0.1", r.json.remote === false && r.json.bound === "127.0.0.1");
-    check("status line names the port", /Forward TCP \d+ and allow it in Windows Firewall\. Links reset when the map restarts\./.test(r.json.forward));
+    check("status line names the port", /Forward TCP \d+ and allow it in Windows Firewall\. Shared access ends when RailLink restarts, or when the game restarts or the world is reloaded\./.test(r.json.forward));
     if (lan) {
         r = await rq(lan, port, "/api/world");
         check("default: LAN address cannot connect", r.status === 0, r.status);
