@@ -284,3 +284,10 @@ Bridge folder renamed to %APPDATA%\RailLink (XZX-53) - the new RailLink.exe is a
 211. Ground: None. Dark: the plain background is dark as before. Light: the plain background is light and the default cream tracks are drawn dark brown so they show; a track colour picked in Settings is kept as is.
 212. Panning and zooming in Dark with the dimmed background stays smooth (the dimming is one overlay per frame).
 213. Status page (/hub.html) has a Theme menu and follows the map's choice; the invite pages ("Open the map", "Invite needed") follow it too. Needs the rebuilt RailLink.exe for the invite pages.
+Cruise target speed per train (XZX-56) - no game restart needed. Ctrl+F5 the map.
+
+214. With two or more trains on the map, open loco A's panel, set Target to 25 mph and engage cruise. Open loco B's panel: its Target still shows its own value (15 mph, or what B had before), not 25. Set B to 10 mph and engage cruise.
+215. Switch back to A: the Target box shows 25. Switch to B: 10. The badges read "Cruise 25 mph" for A and "Cruise 10 mph" for B, and each train runs at its own speed.
+216. Change A's Target to 30 without engaging, then select B and A again: A shows 30, B still 10. Engage cruise on A: A goes to 30 mph, B stays at 10.
+217. Disengage A and engage it again: it uses A's own target. Reload the page (Ctrl+F5): each loco panel still shows that train's own target.
+218. MU train (2 locos): set the target on one loco, open the other loco's panel: it shows the same target. Route panel: "Auto-stop at destination (N mph)" shows that route's train's own cruise target, and engaging it drives at that speed.

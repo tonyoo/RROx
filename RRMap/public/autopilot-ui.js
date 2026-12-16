@@ -8,6 +8,7 @@
     "use strict";
     var A = window.RailAutopilot;
     var KEY = "raillink.autopilot.mph";
+    var KEY_TRAINS = "raillink.autopilot.mphByTrain";   // XZX-56: cruise target per train { loco id: mph }
     var KEY_HOLD = "raillink.autopilot.holdPressure";   // XZX-44: "off" = engage with the cutoff hold off
     var KEY_CURVE = "raillink.autopilot.curve";         // XZX-48: "off" = engage without slowing for sharp curves
     var AHEAD_EVERY_MS = 3000;     // XZX-48: rebuild the curve profile of a cruise with no route at most this often
@@ -41,12 +42,65 @@
             if (doc) role = { local: !!doc.local, role: doc.role || (doc.local ? "full" : "view"), known: true };
         }).catch(function () {});
 
-        function storedMph() {
-            var v = Number(window.localStorage && localStorage.getItem(KEY));
-            return isFinite(v) && v >= 2 && v <= 45 ? v : 15;
+        function okMph(v) { v = Number(v); return isFinite(v) && v >= 2 && v <= 45 ? v : null; }
+        // The target used before XZX-56 (one value for every train): the default for a train with no target of its own.
+        function legacyMph() {
+            var v = okMph(window.localStorage && localStorage.getItem(KEY));
+            return v == null ? 15 : v;
         }
-        function storeMph(v) {
-            try { localStorage.setItem(KEY, String(v)); } catch (e) { /* private mode */ }
+        // XZX-56: the cruise target is per train, kept in localStorage KEY_TRAINS = { loco id: mph }.
+        function up(id) { return id == null ? "" : String(id).toUpperCase(); }
+        function trainMap() {
+            try {
+                var raw = window.localStorage ? localStorage.getItem(KEY_TRAINS) : null;
+                var m = raw ? JSON.parse(raw) : null;
+                return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+            } catch (e) { return {}; }
+        }
+        // Every loco id of the train `id` belongs to (the loco, its coupled locos, MU locos, the autopilot lead and
+        // its helpers), so an MU consist shares one target whichever of its locos is selected or engaged.
+        function trainLocoIds(id) {
+            var ids = [], seen = {}, lead = null;
+            function add(x) { var k = up(x); if (k && !seen[k]) { seen[k] = true; ids.push(k); } }
+            function addAll(list) { (list || []).forEach(function (x) { add(x && typeof x === "object" ? x.id : x); }); }
+            add(id);
+            var w = world();
+            var f = id != null && host.frameById ? host.frameById(id) : null;
+            var c = f && host.consistOf ? host.consistOf(f) : null;
+            ((c && c.cars) || []).forEach(function (car) { if (car && car.loco) add(car.id); });
+            var MU = window.RailMU;
+            var mc = MU && MU.consistFor ? MU.consistFor(w, id) : null;
+            if (mc) addAll(mc.locos);
+            // locos found so far may belong to an autopilot engaged from another loco of the train
+            var e = A.entryFor ? A.entryFor(w, ids) : null;
+            if (e) { add(e.id); addAll(e.helpers); addAll(e.loco_ids); lead = up(e.id) || null; }
+            // the train's lead: the loco its autopilot drives from, else the consist's lead loco, else the MU list's first
+            if (!lead && c && c.lead && c.lead.loco) lead = up(c.lead.id) || null;
+            if (!lead && mc && mc.locos && mc.locos[0]) lead = up(mc.locos[0].id) || null;
+            ids.lead = lead && seen[lead] ? lead : null;
+            return ids;
+        }
+        // This train's target (mph): its own stored value (the selected loco's first, then another loco of the
+        // train), else the old shared value, else 15. Reading never changes any stored value.
+        function storedMph(id) {
+            if (id == null || id === "") return legacyMph();
+            var m = trainMap(), ids = trainLocoIds(id);
+            // MU: the lead's target first, so every loco of the consist shows the same one
+            var lv = ids.lead ? okMph(m[ids.lead]) : null;
+            if (lv != null) return lv;
+            for (var i = 0; i < ids.length; i++) {
+                var v = okMph(m[ids[i]]);
+                if (v != null) return v;
+            }
+            return legacyMph();
+        }
+        // Stores v for this train only (under each of its loco ids); other trains keep theirs.
+        function storeMph(v, id) {
+            v = okMph(v);
+            if (v == null || id == null || id === "") return;
+            var m = trainMap();
+            trainLocoIds(id).forEach(function (k) { m[k] = v; });
+            try { localStorage.setItem(KEY_TRAINS, JSON.stringify(m)); } catch (e) { /* private mode */ }
         }
         function world() { return host.getWorld() || null; }
         // XZX-44: the cutoff pressure hold preference for the next engage (on unless switched off)
@@ -349,12 +403,12 @@
             var input = el("input");
             input.type = "number";
             input.min = "2"; input.max = "45"; input.step = "1";
-            input.value = String(storedMph());
+            input.value = String(storedMph(item.id));
             input.setAttribute("aria-label", "Target speed in mph");
             input.addEventListener("change", function () {
-                var v = Math.max(2, Math.min(45, Math.round(Number(input.value) || storedMph())));
+                var v = Math.max(2, Math.min(45, Math.round(Number(input.value) || storedMph(item.id))));
                 input.value = String(v);
-                storeMph(v);
+                storeMph(v, item.id);
             });
             lab.appendChild(input);
             lab.appendChild(el("span", null, "mph"));
@@ -363,8 +417,8 @@
             var acts = el("div", "actions");
             var st = A.statusForWorld(world(), item.id, nowSec());
             button(acts, "Engage cruise", function () {
-                var mph = Math.max(2, Math.min(45, Number(input.value) || storedMph()));
-                storeMph(mph);
+                var mph = Math.max(2, Math.min(45, Number(input.value) || storedMph(item.id)));
+                storeMph(mph, item.id);
                 var hp = A.isSteam(item) ? storedHold() : undefined;
                 // XZX-45: with a route shown for this train, cruise lines its switches as it approaches and holds short
                 var ro = dispatchOn() ? routeOf(item.id) : null, note = "";
@@ -409,13 +463,13 @@
             if (warn) box.appendChild(el("p", "route-note missing ap-warn", warn));
             if (!A.canControl(role)) return;
             var why = whyNot();
-            var mph = storedMph();
+            var mph = storedMph(loco ? loco.id : route.trainId);
             var acts = el("div", "actions");
             var st = A.statusForWorld(world(), loco ? loco.id : null, nowSec());
             var blocked = why || warn || (!loco ? "No locomotive in this train." : "") ||
                 (route.result.reversed ? "The route starts by backing up; use Flip direction." : "");
             var b1 = button(acts, "Auto-stop at destination (" + mph + " mph)", function () {
-                var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph()),
+                var built = A.buildAutoStop({ route: route, cars: cars, loco: loco, targetMs: A.mphToMs(storedMph(loco ? loco.id : route.trainId)),
                     holdPressure: A.isSteam(loco) ? storedHold() : undefined,
                     dispatch: dispatchOn(), lineAhead: route.lineAhead !== false,   // XZX-45
                     curve: curveOn(), curveSlowdown: curveOn() ? storedCurve() : undefined });   // XZX-48

@@ -525,3 +525,21 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
 - Tests: `node --test RRMap/tests/theme.test.js` (5). Browser check on the box with a copy of the live Aurora Falls world: light/dark
   screenshots of the map, panels, Settings, loco panel, Lists, Status and invite pages; frame timing while panning ~16.7 ms median in both themes.
 - Checklist 206-213. Ctrl+F5 only (plus the exe restart for the invite pages).
+
+## Cruise target speed per train (XZX-56, 2026-12-16)
+
+- Bug: setting the cruise target speed changed it for every train on the map.
+- Cause: the map side. `autopilot-ui.js` kept one browser-wide value in localStorage `raillink.autopilot.mph`. The loco panel's Target box
+  was filled from it, "Engage cruise" and its change handler wrote it, and the route panel's "Auto-stop at destination (N mph)" used it as the
+  top speed, so the last value set on any train became every train's target. The game side was already per train: `autopilot.lua` keeps
+  `target_ms` in each session (sessions keyed by lead loco id), and `commands.lua` / `export.lua` hold no target.
+- Fix (`RRMap/public/autopilot-ui.js` only): new localStorage `raillink.autopilot.mphByTrain` = `{ loco id: mph }` (ids upper case).
+  `trainLocoIds(id)` collects the loco, the locos coupled to it (`consistOf`), the MU consist's locos (`RailMU.consistFor`), and the train's
+  autopilot lead and helpers (`entryFor`), so an MU consist shares one target whichever loco is selected or engaged. The lead is the autopilot's
+  lead, else the consist's lead loco, else the MU list's first loco; its stored value wins when reading.
+  `storedMph(id)` reads that train's value, else the old shared key (default for trains never set since XZX-56), else 15. `storeMph(v, id)`
+  writes v under every loco id of that train only. The old key is no longer written. Auto-stop uses the routed train's loco target.
+- Tests: `node --test RRMap/tests/cruise_per_train.test.js` (5: two trains, selection switching, re-engage and reload, old key as default, MU
+  lead/helper, route panel auto-stop) and `python3 RRWorld/tests/test_cruise_per_train.py` (13: three trains incl. an MU train on multi_sim.lua,
+  each keeps its own target and speed after others change or re-engage). All other suites pass.
+- No Lua change, no exe rebuild (server.js / bridge.js unchanged). Checklist 214-218. Ctrl+F5 only.
