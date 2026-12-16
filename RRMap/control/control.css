@@ -1,0 +1,81 @@
+/* XZX-54 control window. Same palette as the map (map.css), dark and light. */
+:root {
+  color-scheme: dark;
+  --ink: #f3efe4;
+  --muted: #b7b1a4;
+  --bar: #1a211c;
+  --line: #3a463c;
+  --accent: #e2a84a;
+  --danger: #d85a30;
+  --ok: #7cc47a;
+  --panel: #141a16;
+  --bg: #121814;
+  --btn: #222b24;
+  --field: #0e130f;
+  --logbg: #0b0f0c;
+  --offbg: rgba(10, 13, 11, 0.94);
+  --quitbg: #5a2516;
+  --quitink: #fff;
+}
+/* XZX-55 light theme (theme.js sets data-theme on <html>), same colours as the map's light palette */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: #1f2620;
+  --muted: #5b6359;
+  --bar: #f1ece0;
+  --line: #c9c1ad;
+  --accent: #b7791f;
+  --danger: #c2410c;
+  --ok: #2f7d32;
+  --panel: #faf7f0;
+  --bg: #e9e4d8;
+  --btn: #ffffff;
+  --field: #ffffff;
+  --logbg: #ffffff;
+  --offbg: rgba(233, 228, 216, 0.95);
+  --quitbg: #fde4d6;
+  --quitink: #7a2508;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.4 "Segoe UI", sans-serif; }
+body { display: flex; flex-direction: column; }
+#bar { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; background: var(--bar); border-bottom: 1px solid var(--line); flex: none; }
+#bar strong { letter-spacing: 0.04em; }
+#bar > * { white-space: nowrap; }
+#bar label { display: flex; gap: 6px; align-items: center; }
+.grow { flex: 1; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; font-weight: normal; text-transform: none; letter-spacing: 0; }
+.pill { padding: 2px 10px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.warn { color: var(--accent); border-color: var(--accent); }
+.pill.bad { color: var(--danger); border-color: var(--danger); }
+#main { flex: 1; overflow: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.note { margin: 0; color: var(--muted); font-size: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px 10px; }
+.card h2 { margin: 0 0 6px; font-size: 13px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--accent); }
+.grow-card { flex: 1; min-height: 180px; display: flex; flex-direction: column; }
+dl { display: grid; grid-template-columns: 110px 1fr; gap: 3px 10px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; word-break: break-all; }
+.ok { color: var(--ok); }
+.warn { color: var(--accent); }
+.bad { color: var(--danger); }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; align-items: center; }
+button, select { background: var(--btn); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; font: inherit; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { border-color: var(--accent); color: var(--accent); }
+button.danger { border-color: var(--danger); color: var(--quitink); background: var(--quitbg); }
+button.danger:hover { background: var(--danger); color: #fff; }
+input { background: var(--field); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
+#invite { margin-top: 6px; }
+#invite-url { width: calc(100% - 70px); }
+label.row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+label.row input:not([type]) , label.row #set-game { flex: 1; }
+#msg { min-height: 1.4em; margin-top: 4px; }
+#log { flex: 1; margin: 0; overflow: auto; background: var(--logbg); border: 1px solid var(--line); border-radius: 4px; padding: 6px; font: 12px/1.35 Consolas, monospace; white-space: pre-wrap; word-break: break-all; min-height: 140px; max-height: 60vh; }
+#off { position: fixed; inset: 0; background: var(--offbg); display: flex; align-items: center; justify-content: center; z-index: 10; }
+#off[hidden] { display: none; }
+.off-box { text-align: center; max-width: 460px; padding: 24px; border: 2px solid var(--danger); border-radius: 8px; background: var(--panel); }
+.off-box h1 { margin: 0 0 10px; color: var(--danger); font-size: 28px; }

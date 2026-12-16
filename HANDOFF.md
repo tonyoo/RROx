@@ -543,3 +543,41 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
   lead/helper, route panel auto-stop) and `python3 RRWorld/tests/test_cruise_per_train.py` (13: three trains incl. an MU train on multi_sim.lua,
   each keeps its own target and speed after others change or re-engage). All other suites pass.
 - No Lua change, no exe rebuild (server.js / bridge.js unchanged). Checklist 214-218. Ctrl+F5 only.
+## RailLink control window (XZX-54, 2026-12-16)
+- `RailLink.exe` (no arguments) now starts a hidden background copy of itself (`RAILLINK_BACKGROUND=1`, detached, `windowsHide`, no console)
+  and opens the **RailLink window**: `msedge --app=http://127.0.0.1:4734/?t=<token>` with its own profile in
+  `%LOCALAPPDATA%\RailLink\control-window` (window 880x920), or the default browser if Edge is missing. A second start opens the
+  window of the running copy (token from `control.json`). `--console` = run in the console as before and still open the window;
+  `--no-gui` (or `rrmap.json {"gui": false}`) = console only, opens the map like before. `--stop`, `--restart`, `--rebuild-art` unchanged.
+- Server: `release/control.js` (`createControl`, bundled), a second HTTP server bound to **127.0.0.1:4734** only
+  (`RAILLINK_CONTROL_PORT`). It is not the map server, so remote sharing (which binds 4732 to 0.0.0.0) never reaches it; 4732 has no
+  `/control` routes. Every API call: loopback peer, Host `127.0.0.1:4734`/`localhost:4734` (DNS rebinding), no foreign Origin, the per-run
+  token in `X-RailLink-Token` (timing-safe compare), JSON content type on POSTs. Two endpoints that a browser cannot add headers to take the
+  token in the query (`GET /control/api/live`, EventSource) or in the text/plain body (`POST /control/api/bye`, sendBeacon). The token is new
+  each start (a restart from the window keeps it), written to `control.json` in the user folder (`%LOCALAPPDATA%\RailLink` or the portable
+  folder) and deleted on quit. Page files: `RRMap/control/control.html|css|js` (+ the map's `public/theme.js`), CSP `default-src 'self'`.
+- API: `status` (map up/URL/bound, sharing, hub, transport, exporter state/age/level from the map's `/api/status`, bridge folder and which,
+  map images: ready / building N% / missing / no game, log file), `log`, `settings` GET/POST (remote through `/api/share/settings` = live rebind;
+  `open_map` and `game_dir` written to `rrmap.json` keeping other keys), `invite` (proxies `/api/share/invite`, the existing one-time links),
+  `open-map`, `open-folder` (bridge / logs / app only), `rebuild-art` (`ensureGameArt(true)`), `restart` (spawns `--restart --no-browser` in the
+  background with the same token; the window reconnects), `quit`.
+- **Closing the window stops RailLink** (Anthony). The page keeps an EventSource on `/control/api/live` (immune to background-tab timer
+  throttling). When the last one closes and none comes back within 5 s (`RAILLINK_CLOSE_GRACE_MS`), `quit("control window closed")` runs; a reload
+  or Ctrl+F5 reconnects in time (same window id in sessionStorage). `pagehide` also sends a beacon to `/bye` (only marks the window, same grace).
+  Nothing quits until a window has connected once. Map tabs never count. Quit (button or close): open windows get an `off` event and show
+  "RailLink is off", the art child is killed, `control.json` removed, "RailLink stopped. ..." logged/printed, then `process.exit(0)`; the hub's exit
+  handler removes `hub.json`. Ports 4732/4733/4734 are then free.
+- Map tabs: new `RRMap/public/offline.js` (in index.html) polls `/api/me` every 2 s; two failed polls show a full-page "RailLink is off" overlay; when
+  RailLink answers again the page reloads. The control window shows the same after about 10 s without answers (e.g. `--stop`).
+- Logs: every console line of the launcher (and the piped map-image build child) goes to a 2000-line ring for the live view and to
+  `logs\raillink.log` (rotated at 2 MB to `.1`) in the user folder; in background mode that is the only log.
+- Theme: the window loads the map's `theme.js` and has its own Theme menu (another origin than the map, so its choice is kept separately; same
+  default Dark, Auto follows Windows).
+- No tray icon (would need native code). Installer: `control\` folder installed/removed, Start menu "RailLink Map (console)" (`--console`).
+- Tests: `node RRMap/tests/control.test.js` (55): page/CSP, token missing/wrong/in query, foreign Host/Origin, content type, folder whitelist,
+  actions, live backlog/push, reload within grace, two windows, bye beacon, quit once after grace, Quit tells windows off; launcher (dev,
+  temp APPDATA/LOCALAPPDATA/bridge, spare ports): control.json, status, 401, 4732 has no control API/page, LAN address cannot reach the control
+  port, log file, offline.js in the map page, reload keeps running, close stops (exit 0, "RailLink stopped", ports free, control.json gone),
+  restart from the window (same token, window reconnects, background mode), Quit. Box browser check: window populated, light/dark, Quit shows
+  "RailLink is off", a map tab shows the overlay after `--stop`.
+- Checklist 219-229.

@@ -48,6 +48,7 @@ cp "$B/RailLink.exe" "$STAGE/app/RailLink.exe"
 
 echo "== map files"
 cp -r "$ROOT/RRMap/public" "$STAGE/app/public"
+cp -r "$ROOT/RRMap/control" "$STAGE/app/control"   # XZX-54 control window page (served on 127.0.0.1 only)
 mkdir -p "$STAGE/app/art"
 if [ -n "${ART_SRC:-}" ]; then
     cp -r "$ART_SRC/bg6" "$ART_SRC/bg11" "$STAGE/app/art/"
@@ -58,6 +59,8 @@ fi
 [ -d "$STAGE/app/art/bg6/10" ] && [ -d "$STAGE/app/art/bg11/10" ] || { echo "bg6/bg11 tiles missing"; exit 1; }
 [ ! -e "$STAGE/app/art/game" ] || { echo "art/game must not be packed (built on the user's PC)"; exit 1; }
 grep -q "decodeTexture" "$B/raillink-bundle.js" || { echo "mapart.js missing from the bundle"; exit 1; }
+grep -q "createControl" "$B/raillink-bundle.js" || { echo "control.js missing from the bundle"; exit 1; }
+[ -f "$STAGE/app/control/control.html" ] || { echo "control page missing"; exit 1; }
 mkdir -p "$STAGE/app/docs" "$STAGE/app/LICENSES"
 cp "$ROOT/README.md" "$ROOT/INSTALL.md" "$STAGE/app/docs/"
 cp "$HERE/LICENSES/"* "$STAGE/app/LICENSES/"

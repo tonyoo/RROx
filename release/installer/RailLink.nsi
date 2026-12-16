@@ -106,6 +106,8 @@ Section "RailLink map program" SecApp
   File "${STAGE}\app\RailLink.exe"
   SetOutPath "$INSTDIR\public"
   File /r "${STAGE}\app\public\*.*"
+  SetOutPath "$INSTDIR\control"
+  File /r "${STAGE}\app\control\*.*"
   SetOutPath "$INSTDIR\art"
   File /r "${STAGE}\app\art\*.*"
   SetOutPath "$INSTDIR\docs"
@@ -120,6 +122,7 @@ Section "RailLink map program" SecApp
   ${EndIf}
   CreateDirectory "$SMPROGRAMS\RailLink"
   CreateShortcut "$SMPROGRAMS\RailLink\RailLink Map.lnk" "$INSTDIR\RailLink.exe" "" "$INSTDIR\RailLink.exe" 0
+  CreateShortcut "$SMPROGRAMS\RailLink\RailLink Map (console).lnk" "$INSTDIR\RailLink.exe" "--console" "$INSTDIR\RailLink.exe" 0
   CreateShortcut "$SMPROGRAMS\RailLink\Stop RailLink Map.lnk" "$INSTDIR\RailLink.exe" "--stop" "$INSTDIR\RailLink.exe" 0
   CreateShortcut "$SMPROGRAMS\RailLink\RailLink README.lnk" "$INSTDIR\docs\README.md"
   CreateShortcut "$SMPROGRAMS\RailLink\Uninstall RailLink.lnk" "$INSTDIR\Uninstall.exe"
@@ -400,6 +403,7 @@ Section "Uninstall"
   Delete "$INSTDIR\raillink-setup.ps1"
   Delete "$INSTDIR\rrmap.json"
   RMDir /r "$INSTDIR\public"
+  RMDir /r "$INSTDIR\control"
   RMDir /r "$INSTDIR\art"
   RMDir /r "$INSTDIR\docs"
   RMDir /r "$INSTDIR\LICENSES"

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RailLink</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/control.css">
+</head>
+<body>
+<!-- XZX-54: the RailLink control window (release/control.js serves it on 127.0.0.1 only). -->
+<header id="bar">
+  <strong>RAILLINK</strong>
+  <span id="ver" class="muted"></span>
+  <span id="state" class="pill">connecting...</span>
+  <span class="grow"></span>
+  <label class="muted small">Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Auto (system)</option></select></label>
+  <button id="quit" class="danger" title="Stops the map server, the hub and the game bridge (RailLink.exe exits). Closing this window does the same.">Quit RailLink (stops the map and the bridge)</button>
+</header>
+<main id="main">
+  <p class="note">Closing this window stops RailLink: the map, the hub and the bridge to the game. Open map tabs then show "RailLink is off".</p>
+  <section class="card">
+    <h2>Status</h2>
+    <dl id="status">
+      <dt>Game mod</dt><dd id="s-game">-</dd>
+      <dt>Level</dt><dd id="s-level">-</dd>
+      <dt>Bridge folder</dt><dd id="s-bridge">-</dd>
+      <dt>Hub</dt><dd id="s-hub">-</dd>
+      <dt>Map server</dt><dd id="s-map">-</dd>
+      <dt>Sharing</dt><dd id="s-share">-</dd>
+      <dt>Map images</dt><dd id="s-art">-</dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h2>Actions</h2>
+    <div class="buttons">
+      <button id="b-map" class="primary">Open map</button>
+      <button id="b-restart">Restart server</button>
+      <button id="b-art">Rebuild map images</button>
+      <button id="b-bridge">Open bridge folder</button>
+      <button id="b-logs">Open logs folder</button>
+    </div>
+    <div class="buttons">
+      <button id="b-inv-view">Invite link (view only)</button>
+      <button id="b-inv-full">Invite link (full control)</button>
+    </div>
+    <div id="invite" hidden>
+      <input id="invite-url" readonly>
+      <button id="invite-copy">Copy</button>
+      <div id="invite-note" class="muted"></div>
+    </div>
+    <div id="msg" class="muted"></div>
+  </section>
+  <section class="card">
+    <h2>Settings <span class="muted small">(rrmap.json)</span></h2>
+    <label class="row"><input type="checkbox" id="set-remote"> Share the map (invite links; binds port 4732 to your network, applies right away)</label>
+    <label class="row"><input type="checkbox" id="set-openmap"> Open the map in the browser when RailLink starts</label>
+    <label class="row">Game folder <input id="set-game" placeholder="found through Steam" spellcheck="false"></label>
+    <div class="buttons"><button id="set-save">Save settings</button> <span id="set-msg" class="muted"></span></div>
+  </section>
+  <section class="card grow-card">
+    <h2>Log <span class="muted small" id="log-file"></span></h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<div id="off" hidden>
+  <div class="off-box">
+    <h1>RailLink is off</h1>
+    <p>The map server, the hub and the bridge to the game are stopped. Map tabs show "RailLink is off".</p>
+    <p class="muted">Start RailLink.exe (or the RailLink Map shortcut) to turn it back on. You can close this window.</p>
+  </div>
+</div>
+<script src="/control.js"></script>
+</body>
+</html>
