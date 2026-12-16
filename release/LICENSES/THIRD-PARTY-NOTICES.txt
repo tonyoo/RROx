@@ -17,6 +17,9 @@ Bundled with RailLink:
   see UE4SS-LICENSE.txt. It is the unmodified UE4SS_v4.0.0.zip release asset
   (sha256 251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45).
 
+- RailLink.exe builds the game map images on your PC with a JPEG encoder from jpeg-js
+  (https://github.com/jpeg-js/jpeg-js, BSD-3-Clause, based on Adobe's AS3 encoder, BSD), see jpeg-js-LICENSE.txt.
+
 - The installer is built with NSIS (https://nsis.sourceforge.io), zlib/libpng license.
 
 RailLink is an unofficial fan project for Railroads Online. It is not affiliated with the game's

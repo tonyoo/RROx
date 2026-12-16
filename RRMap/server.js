@@ -157,6 +157,45 @@ function ensureSet(name) {
 function ensureArt() {
     ensureSet("bg11");
     ensureSet("bg6");
+    ensureGameArt();
+}
+
+// XZX-52: game map tiles. Packaged RailLink.exe builds them itself (release/launcher.js). A source checkout builds
+// RRMap\art\game in the background with node ../release/mapart.js, but only when maps.json is missing (tiles made by
+// the old Python tools are kept). RRMAP_NO_GAME_ART=1 turns this off. Reads the game's pak files only.
+function ensureGameArt() {
+    if (process.env.RRMAP_NO_GIT_ART === "1" || process.env.RRMAP_NO_GAME_ART === "1") return;
+    if (fs.existsSync(path.join(GAME_ART, "maps.json"))) return;
+    const tool = path.join(REPO, "release", "mapart.js");
+    if (!fs.existsSync(tool)) return;
+    const st = readArtBuild();
+    if (st && st.state === "building" && st.pid && pidAlive(st.pid)) return;
+    console.log("Game map tiles are missing from " + GAME_ART + ". Building them from your game files in the background (about 2 minutes). The map works meanwhile.");
+    try {
+        const { spawn } = require("child_process");
+        const child = spawn(process.execPath, [tool, "", GAME_ART], { stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
+        child.on("error", function (e) { console.log("Game map tiles not built: " + e.message); });
+    } catch (e) {
+        console.log("Game map tiles not built: " + e.message);
+    }
+}
+
+function pidAlive(pid) {
+    try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+
+// Progress of a tile build (mapart.js writes art\game-build.json), trimmed for /api/status.
+function readArtBuild() {
+    try {
+        const doc = JSON.parse(fs.readFileSync(GAME_ART + "-build.json", "utf8"));
+        const out = { state: String(doc.state || ""), done: Number(doc.done) || 0, total: Number(doc.total) || 0, map: doc.map || null, pid: Number(doc.pid) || 0 };
+        if (out.state === "building" && out.pid && !pidAlive(out.pid)) out.state = "stopped";
+        if (doc.error) out.error = String(doc.error).slice(0, 200);
+        if (doc.seconds) out.seconds = doc.seconds;
+        return out;
+    } catch (e) {
+        return null;
+    }
 }
 
 
@@ -214,13 +253,14 @@ function publicFile(urlPath) {
     return full;
 }
 
-// Game map tiles built by RRMap\extract\tools\make_tiles.py: /game/maps.json and
-// /game/<Map>/<maxi|mini|height>/<level>/<tx>_<ty>.webp
+// Game map tiles built by release/mapart.js (jpg; XZX-52) or the old RRMap/tools/mapart/make_tiles.py (webp):
+// /game/maps.json and /game/<Map>/<maxi|mini|height>/<level>/<tx>_<ty>.<jpg|webp|png>. Any map key from maps.json:
+// letters, digits and _ only (starts with a letter), so no path can leave art\game.
 function gameArtFile(urlPath) {
     let full = null;
     if (urlPath === "/game/maps.json") full = path.join(GAME_ART, "maps.json");
-    const m = urlPath.match(/^\/game\/(AuroraFalls|MesaPlains|PineValley|LakeValley)\/(maxi|mini|height)\/(\d)\/(\d+)_(\d+)\.webp$/);
-    if (m) full = path.join(GAME_ART, m[1], m[2], m[3], m[4] + "_" + m[5] + ".webp");
+    const m = urlPath.match(/^\/game\/([A-Za-z][A-Za-z0-9_]{0,63})\/(maxi|mini|height)\/(\d)\/(\d{1,3})_(\d{1,3})\.(jpg|webp|png)$/);
+    if (m) full = path.join(GAME_ART, m[1], m[2], m[3], m[4] + "_" + m[5] + "." + m[6]);
     if (!full || !inside(GAME_ART, full) || !fs.existsSync(full)) return null;
     return full;
 }
@@ -615,6 +655,8 @@ const server = http.createServer(async function (req, res) {
                     bg6: fs.existsSync(path.join(ART_ROOT, "bg6", "10")),
                     bg11: fs.existsSync(path.join(ART_ROOT, "bg11", "10")),
                     game: fs.existsSync(path.join(GAME_ART, "maps.json")),
+                    packaged: process.env.RRMAP_NO_GIT_ART === "1",
+                    game_build: readArtBuild(),
                 },
                 host: HOST,
                 port: PORT,

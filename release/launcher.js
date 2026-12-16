@@ -5,6 +5,10 @@
 //   RailLink.exe --restart    stop the running map server and hub (this exe or the old node ones), then start
 //   RailLink.exe --stop       stop them and exit
 //   --no-browser             do not open the browser
+//   --rebuild-art            build the game map tiles (art\game) again from the game files, even if they look current
+// XZX-52: on start, art\game next to the exe is built from the user's own game files (release/mapart.js) when
+// maps.json is missing or its pak_stamp no longer matches the game's pak files. That runs in a second copy of this exe
+// (--build-art-child) so the map stays usable meanwhile. Only reads the game's pak files.
 // Binds 127.0.0.1 only, unless rrmap.json {"remote": true} turns on invite links (XZX-29); the hub never leaves 127.0.0.1.
 // Never launches the game. Env overrides: RRMAP_PORT, RRHUB_PORT, RRMAP_BRIDGE.
 "use strict";
@@ -13,6 +17,7 @@ const fs = require("fs");
 const http = require("http");
 const net = require("net");
 const { spawn } = require("child_process");
+const mapart = require("./mapart.js");
 
 const VERSION = "__RAILLINK_VERSION__";
 let isSea = false;
@@ -99,6 +104,60 @@ async function stopRunning() {
     return { mapFree: await portFree(PORT), hubFree: await portFree(HUB_PORT) };
 }
 
+const ART_GAME = path.join(APP_DIR, "art", "game");
+
+function gameDirSetting() {
+    try {
+        const doc = JSON.parse(fs.readFileSync(path.join(APP_DIR, "rrmap.json"), "utf8").replace(/^\uFEFF/, ""));
+        return doc && typeof doc.game_dir === "string" ? doc.game_dir : null;
+    } catch (e) { return null; }
+}
+
+// The internal tile-build mode: RAILLINK_ART_GAME / RAILLINK_ART_OUT from the parent (env, because args are lower-cased).
+// Stops (and cleans up) if the RailLink that started it goes away, e.g. RailLink.exe --stop / --restart.
+function buildArtChild() {
+    const parent = Number(process.env.RAILLINK_ART_PARENT || 0);
+    let n = 0;
+    try {
+        mapart.build({
+            game: process.env.RAILLINK_ART_GAME, out: process.env.RAILLINK_ART_OUT || ART_GAME,
+            log: function (m) { say("map images: " + m); },
+            shouldStop: function () { return parent && (++n % 8 === 0) && !alive(parent); },
+        });
+    } catch (e) { process.exitCode = 1; }
+}
+
+// Starts a background build when art\game is missing or stale (or force). Returns true when one was started.
+function ensureGameArt(force) {
+    const game = mapart.findGame(gameDirSetting());
+    const st = mapart.artStatus(ART_GAME, game);
+    if (!force && st.ok) { say("game map images: " + st.reason + " (" + ART_GAME + ")"); return false; }
+    if (!game) {
+        say("game map images are " + (st.reason === "missing" ? "missing" : "not current") + " and Railroads Online was not found in your Steam libraries. Set \"game_dir\" in rrmap.json (the Railroads Online folder) and run RailLink.exe --rebuild-art. Tracks still draw.");
+        return false;
+    }
+    const cur = mapart.readBuildStatus(ART_GAME);
+    if (cur && cur.state === "building" && cur.pid && cur.pid !== process.pid && alive(cur.pid)) {
+        say("game map images are already being built (pid " + cur.pid + ").");
+        return false;
+    }
+    say("building the game map images from your game files (" + (force ? "--rebuild-art" : st.reason) + "), in the background: about 2 minutes, about 130 MB. The map works meanwhile and shows them when they are done.");
+    const childArgs = isSea ? ["--build-art-child"] : [__filename, "--build-art-child"];
+    const env = Object.assign({}, process.env, { RAILLINK_ART_GAME: game, RAILLINK_ART_OUT: ART_GAME, RAILLINK_ART_PARENT: String(process.pid) });
+    try {
+        const child = spawn(process.execPath, childArgs, { stdio: ["ignore", "inherit", "inherit"], env: env, windowsHide: true });
+        child.on("error", function (e) { say("could not start the map image build: " + e.message); });
+        child.on("exit", function (code) {
+            if (code === 0) say("game map images are ready. The map picks them up within 10 s (or press Ctrl+F5).");
+            else say("building the game map images failed (exit " + code + "). The map still works without them; RailLink.exe --rebuild-art tries again.");
+        });
+        return true;
+    } catch (e) {
+        say("could not start the map image build: " + e.message);
+        return false;
+    }
+}
+
 function openBrowser(url) {
     if (has("--no-browser") || process.platform !== "win32") return;
     try { spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch (e) {}
@@ -106,6 +165,7 @@ function openBrowser(url) {
 
 async function main() {
     const url = "http://" + HOST + ":" + PORT + "/";
+    if (has("--build-art-child")) { buildArtChild(); return; }
     say("v" + VERSION + " (" + APP_DIR + ")");
     if (has("--stop")) { await stopRunning(); return; }
     if (has("--restart")) {
@@ -113,6 +173,15 @@ async function main() {
         if (!st.mapFree) { say("port " + PORT + " is still busy. Not started."); process.exitCode = 1; return; }
     } else {
         const p = await probeMap();
+        if (p.kind === "raillink" && has("--rebuild-art")) {
+            // The running map serves the new tiles as soon as this build swaps them in.
+            say("already running (map server pid " + p.status.server_pid + "). Rebuilding the game map images here; keep this window open.");
+            try {
+                mapart.build({ game: mapart.findGame(gameDirSetting()), out: ART_GAME, log: function (m) { say("map images: " + m); } });
+            } catch (e) { process.exitCode = 1; }
+            await sleep(3000);
+            return;
+        }
         if (p.kind === "raillink") {
             say("already running (map server pid " + p.status.server_pid + "). Opening " + url);
             say("Use the \"Stop RailLink map\" shortcut or RailLink.exe --restart to restart it.");
@@ -134,6 +203,7 @@ async function main() {
     }
     require("../RRMap/server.js");
     say("close this window to stop the map and the hub. This program never starts the game.");
+    try { ensureGameArt(has("--rebuild-art")); } catch (e) { say("game map images not checked: " + e.message); }
     for (let i = 0; i < 20; i++) {
         await sleep(250);
         if ((await probeMap()).kind === "raillink") { openBrowser(url); return; }

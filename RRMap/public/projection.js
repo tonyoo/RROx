@@ -40,14 +40,22 @@
     }
 
     // Game map images (art/game, extracted from the game's own map textures).
-    // Level name or world path to the map key used in art/game/maps.json.
+    // Level name or world path to the map key used in art/game/maps.json. keys: the map keys from maps.json
+    // (XZX-52: any map the game ships, e.g. a new one after a patch); the four known maps when omitted.
+    // The longest key found in the name wins. Keys that are not plain names are ignored.
     var GAME_MAPS = ["AuroraFalls", "MesaPlains", "PineValley", "LakeValley"];
-    function gameMap(level) {
-        var name = String(level || "").toLowerCase().replace(/[^a-z]/g, "");
-        for (var i = 0; i < GAME_MAPS.length; i++) {
-            if (name.indexOf(GAME_MAPS[i].toLowerCase()) >= 0) return GAME_MAPS[i];
+    var MAP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+    function gameMap(level, keys) {
+        var name = String(level || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        var list = keys && keys.length ? keys : GAME_MAPS;
+        var best = null, bestLen = 0;
+        for (var i = 0; i < list.length; i++) {
+            var key = String(list[i]);
+            if (!MAP_KEY.test(key)) continue;
+            var k = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+            if (k && k.length > bestLen && name.indexOf(k) >= 0) { best = key; bestLen = k.length; }
         }
-        return null;
+        return best;
     }
 
     // Screen pixels per game centimetre at a zoom level (east-west, exact for the mercator x axis).

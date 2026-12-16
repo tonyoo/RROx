@@ -49,6 +49,8 @@
     if (GROUND_CHOICES.indexOf(groundChoice) < 0) groundChoice = "auto";
     var gameManifest = null;    // art/game/maps.json, null until loaded or when the tiles are missing
     var gameManifestState = "loading";
+    var gameArtInfo = null;     // /api/status art (packaged?, game_build progress) while the tiles are missing
+    var gameManifestRetry = 0;
     var defaultColors = { tracks: "#e8dcbe", switches: "#e2a84a", locos: "#d85a30" };
     var colors = { tracks: defaultColors.tracks, switches: defaultColors.switches, locos: defaultColors.locos };
     try {
@@ -888,7 +890,7 @@
         if (groundChoice === "bg6inv" || groundChoice === "bg11inv") return { tiles: groundChoice.replace("inv", ""), invert: true };
         if (OLD_IMAGES[groundChoice]) return { img: groundChoice };
         var w = shownWorld();
-        var key = P.gameMap(w && (w.level || w.world));
+        var key = P.gameMap(w && (w.level || w.world), gameManifest && gameManifest.maps ? Object.keys(gameManifest.maps) : null);
         if (!key || !gameManifest || !gameManifest.maps || !gameManifest.maps[key]) return null;
         return { game: key, style: groundChoice === "mini" || groundChoice === "height" ? groundChoice : "maxi" };
     }
@@ -915,7 +917,25 @@
         }).catch(function () {
             gameManifestState = "missing";
             describeWorld();
+            // XZX-52: RailLink may be building the tiles right now; ask how far it is and look again in 10 s.
+            fetch("/api/status", { cache: "no-store" }).then(function (res) { return res.ok ? res.json() : null; }).then(function (st) {
+                gameArtInfo = st && st.art ? st.art : null;
+                describeWorld();
+            }).catch(function () {});
+            clearTimeout(gameManifestRetry);
+            gameManifestRetry = setTimeout(loadGameManifest, 10000);
         });
+    }
+
+    function gameArtHint() {
+        var b = gameArtInfo && gameArtInfo.game_build;
+        if (b && b.state === "building") {
+            var pct = b.total ? Math.floor(100 * b.done / b.total) : 0;
+            return "Building the game map images from your game files (" + pct + "%" + (b.map ? ", " + b.map : "") + "). Tracks are from the live world; the images appear when they are done.";
+        }
+        var why = b && b.state === "failed" && b.error ? " Last try: " + b.error + "." : "";
+        if (gameArtInfo && gameArtInfo.packaged) return "Game map images are missing from the art\\game folder next to RailLink.exe. RailLink builds them from your game files when it starts; run RailLink.exe --rebuild-art to try again." + why;
+        return "Game map tiles are missing from RRMap\\art\\game. The map server builds them from your game files when it starts (node release\\mapart.js); see HANDOFF.md." + why;
     }
 
     function requestGameTile(map, kind, level, tx, ty) {
@@ -924,7 +944,8 @@
         var rec = { img: new Image(), state: "loading" };
         rec.img.onload = function () { rec.state = "ok"; dirty = true; draw(); };
         rec.img.onerror = function () { rec.state = "missing"; };
-        rec.img.src = "/" + key + ".webp";
+        var ext = gameManifest && /^(jpg|png|webp)$/.test(gameManifest.ext) ? gameManifest.ext : "webp";
+        rec.img.src = "/" + key + "." + ext;
         tiles.set(key, rec);
         return rec;
     }
@@ -3803,7 +3824,7 @@
         if (teleportMode) setHint("Teleport mode. Click the map. The game adds 500 to Z.");
         else if (ground && ground.img && oldImgs[ground.img] && oldImgs[ground.img].state === "missing") setHint("RRMap\\public\\bg\\" + ground.img + ".jpg is missing. Pull the prototype branch again.");
         else if (!ground && groundChoice !== "none") {
-            if (gameManifestState === "missing") setHint("Game map tiles are missing from RRMap\\art\\game. Tracks are from the live world. See HANDOFF.md to rebuild them.");
+            if (gameManifestState === "missing") setHint(gameArtHint());
             else if (gameManifestState === "loading") setHint("Loading the game map images.");
             else setHint((world.level || "This world") + " has no game map image. Tracks are from the live world. Drag to pan.");
         }

@@ -8,7 +8,8 @@
 #                 Archived-version branch, plugins/map/src/renderer/images)
 #        CACHE    download cache (default release/build/cache)
 # Nothing here is committed: release/build/ is in .gitignore. RRMap/art/game (tiles made from the game's
-# own map images) is never packed.
+# own map images) is never packed: RailLink.exe builds art\game itself on the user's PC from the user's own game
+# files (release/mapart.js, bundled with its vendored JPEG encoder; XZX-52).
 set -euo pipefail
 VERSION="${1:?usage: release/build.sh <version>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -55,6 +56,8 @@ else
         | tar -x -C "$STAGE/app/art" --strip-components=5
 fi
 [ -d "$STAGE/app/art/bg6/10" ] && [ -d "$STAGE/app/art/bg11/10" ] || { echo "bg6/bg11 tiles missing"; exit 1; }
+[ ! -e "$STAGE/app/art/game" ] || { echo "art/game must not be packed (built on the user's PC)"; exit 1; }
+grep -q "decodeTexture" "$B/raillink-bundle.js" || { echo "mapart.js missing from the bundle"; exit 1; }
 mkdir -p "$STAGE/app/docs" "$STAGE/app/LICENSES"
 cp "$ROOT/README.md" "$ROOT/INSTALL.md" "$STAGE/app/docs/"
 cp "$HERE/LICENSES/"* "$STAGE/app/LICENSES/"
