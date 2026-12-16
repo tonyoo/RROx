@@ -49,7 +49,10 @@
         var route = o.route, cars = o.cars || [], loco = o.loco || null;
         if (!route || !route.result || route.result.error) return { error: "trace a route first" };
         if (route.result.reversed) return { error: "the route starts by backing up; use Flip direction so it heads out from the end that leads" };
-        if (route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
+        // XZX-50: a switch used twice on different legs (a loop back through it) is fine when RRWorld lines each pass
+        // (it waits for the train to clear the first one) and for a watched manual train; not for an autopilot run
+        // that does not line switches
+        if (loco && o.lineAhead === false && route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
         var prof = route.profile && route.profile.points;
         if (!prof || prof.length < 2) return { error: "route profile not ready" };
         if (!cars.length) return { error: "train not in the current snapshot" };
@@ -104,13 +107,16 @@
                     e[1] = Math.min(e[1], a); e[2] = Math.max(e[2], b);
                 } else { pIdx[key] = pieces.length; pieces.push([key, a, b]); }
             });
-            var switches = [];
-            planSw.forEach(function (e) {
-                var ps = null;
-                for (var q = 0; q < pathSw.length; q++) if (pathSw[q].id === e.id) { ps = pathSw[q]; break; }
-                var r = ps ? ranges[ps.segment] : null;
+            // XZX-50: one row per pass over a switch, in route order, with the leg that pass needs (a loop can come
+            // back through the same switch; RRWorld lines the later pass only once the train has cleared the first)
+            var switches = [], planById = {};
+            planSw.forEach(function (e) { if (!(e.id in planById)) planById[e.id] = e; });
+            pathSw.forEach(function (ps) {
+                var e = planById[ps.id];
+                var r = e ? ranges[ps.segment] : null;
                 if (!r) return;
-                var row = [up(e.cmdId != null ? e.cmdId : e.id), e.required, Math.round(mapD(r[0])), Math.round(mapD(r[1]))];
+                var req = ps.required != null ? ps.required : e.required;
+                var row = [up(e.cmdId != null ? e.cmdId : e.id), req, Math.round(mapD(r[0])), Math.round(mapD(r[1]))];
                 if (ps.fp && ps.fp.length >= 4) row.push(ps.fp.slice(0, 8).map(Math.round));
                 switches.push(row);
             });
@@ -173,10 +179,15 @@
         var d = block(world);
         return d && Array.isArray(d.watches) ? d.watches.map(function (w) { return up(w.id); }) : [];
     }
-    // Per-switch status by switch id: { ID: { status, why, ahead_cm } }
+    // Per-switch status by switch id: { ID: { status, why, ahead_cm, occ } }. XZX-50: a switch the route uses twice
+    // has one entry per pass; the first pass not yet behind the train is the one shown.
     function switchStatus(entry) {
         var out = {};
-        ((entry && entry.switches) || []).forEach(function (s) { if (s && s.id != null) out[up(s.id)] = s; });
+        ((entry && entry.switches) || []).forEach(function (s) {
+            if (!s || s.id == null) return;
+            var k = up(s.id), cur = out[k];
+            if (!cur || cur.status === "passed") out[k] = s;
+        });
         return out;
     }
     var STATUS_TEXT = { pending: "pending", lined: "lined", holding: "holding", passed: "passed", "on it": "train on it" };

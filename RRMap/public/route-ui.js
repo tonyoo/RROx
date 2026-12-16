@@ -587,7 +587,7 @@
             var title = el("div", "route-sw-title" + (nMis ? " bad" : " good"),
                 plan ? plan.switches.length + " switch" + (plan.switches.length === 1 ? "" : "es") + " on route \u00b7 " + plan.aligned + " lined \u00b7 " + nMis + " against" : "");
             swBox.appendChild(title);
-            if (plan && plan.conflicts.length) swBox.appendChild(el("div", "route-note missing", "Route uses a switch twice in different directions; line it as you go."));
+            if (plan && plan.conflicts.length) swBox.appendChild(el("div", "route-note missing", "Route uses a switch twice in different directions; the autopilot (lining as it approaches) throws it for the second pass once the whole train has cleared it, otherwise line it as you go."));
             var apR = apRouted(route);
             var dsw = Dsp() && apR ? Dsp().switchStatus(dEntry(route)) : {};
             if (plan && plan.switches.length) {

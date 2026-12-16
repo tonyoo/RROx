@@ -16,6 +16,10 @@
 --    section another train holds; then the train holds short of it (front stops autopilot_hold_short_m before it)
 --    and it is tried again every tick (a failed throw every 2 s). With line_ahead off nothing is thrown, but a
 --    switch lined against the route inside the window still holds the train short (the misalignment guard).
+--    XZX-50: every pass over a switch is its own entry (a loop can come back through the same switch). A later
+--    pass on another leg is never lined (nor pre-lined inside the window) until the train's back is
+--    autopilot_switch_clear_m past the earlier pass; the front holds short of it meanwhile. A later pass on the same
+--    leg needs nothing (never re-thrown). A loop too short for the train to ever clear it is refused at engage.
 -- 2. Shared-route priority: pieces (track and switch spline ids) on the remaining route of 2+ trains are contested;
 --    runs of contested pieces that follow each other on some route form a section. Each section has one holder:
 --    the train already holding any of its pieces keeps it (no flip-flop) until its back has cleared each piece
@@ -63,9 +67,11 @@ return function(config, util)
                     if x and y then fp[#fp + 1] = { x, y } end
                 end
             end
+            -- XZX-50: one entry per pass over a switch (a loop can use the same switch again), keyed by id + start
             local k = U(id)
-            if not seen[k] then
-                seen[k] = true
+            local okey = k .. "@" .. tostring(math.floor(a + 0.5))
+            if not seen[okey] then
+                seen[okey] = true
                 d.switches[#d.switches + 1] = { id = k, state = math.floor(st + 0.5), a = a, b = math.max(a, b or (a + 2000)), fp = fp,
                     status = "pending", n = #d.switches + 1 }
             end
@@ -87,15 +93,46 @@ return function(config, util)
             end
         end
         -- every switch on the route is also a piece of it (so a conflicting switch is a shared piece)
+        -- (a switch used twice spans from its first pass to its last: held by the train until it has cleared both)
         for _, s in ipairs(d.switches) do
-            if not pseen[s.id] then
-                local p = { id = s.id, a = s.a, b = s.b }
+            local p = pseen[s.id]
+            if not p then
+                p = { id = s.id, a = s.a, b = s.b }
                 pseen[s.id] = p
                 d.pieces[#d.pieces + 1] = p
+            else
+                if s.a < p.a then p.a = s.a end
+                if s.b > p.b then p.b = s.b end
             end
         end
         table.sort(d.switches, function(x, y) return x.a < y.a end)
         for i, s in ipairs(d.switches) do s.n = i end
+        -- XZX-50: a later pass over the same switch (a loop that comes back through it). s.prev = the pass before it;
+        -- s.gap = track from the far end of the previous pass to the start of this one; s.need = what the whole train
+        -- needs there to clear the switch (tail autopilot_switch_clear_m past it) while its front holds
+        -- autopilot_hold_short_m short of the second pass: train_cm + 2 x car_half + switch_clear + hold_short.
+        -- On another leg with gap < need the train could never get through: d.loop_err (engage refuses it).
+        local car_half = cfg("autopilot_car_half_m", 7) * 100
+        local clear = cfg("autopilot_switch_clear_m", 10) * 100
+        local hold_short = cfg("autopilot_hold_short_m", 15) * 100
+        local last = {}
+        for _, s in ipairs(d.switches) do
+            local p = last[s.id]
+            if p then
+                s.prev, s.occ = p, (p.occ or 1) + 1
+                s.gap = s.a - p.b
+                s.need = d.train + 2 * car_half + clear + hold_short
+                if p.state ~= s.state and s.gap < s.need and not d.loop_err then
+                    d.loop_err = string.format("it comes back through switch %d (%s) on the other leg after only %.0f ft of track, but the %.0f ft train " ..
+                        "needs %.0f ft there (its length + %.0f ft clearance + %.0f ft hold-short) to clear the switch before it can be thrown again; " ..
+                        "it could never get through. Use a shorter train or another route",
+                        p.n, s.id, math.max(0, s.gap) / 30.48, (d.train + 2 * car_half) / 30.48, s.need / 30.48, clear / 30.48, hold_short / 30.48)
+                end
+            else
+                s.occ = 1
+            end
+            last[s.id] = s
+        end
         table.sort(d.pieces, function(x, y) return x.a < y.a end)
         return d
     end
@@ -259,6 +296,7 @@ return function(config, util)
         local min_m = cfg("autopilot_line_ahead_min_m", 150) * 100
         local margin = cfg("autopilot_line_margin_m", 60) * 100
         local retry = cfg("autopilot_line_retry_s", 2)
+        local clear = cfg("autopilot_switch_clear_m", 10) * 100
         for _, t in ipairs(trains) do
             if not t.manual then
                 local v = math.abs(t.v or 0)
@@ -274,6 +312,22 @@ return function(config, util)
                         -- the train is on it: never thrown (occupied by this train)
                         local st = io.read_state(sw.id)
                         sw.status = (st ~= nil and math.abs(st - sw.state) < 0.01) and "lined" or "on it"
+                    elseif sw.prev and sw.prev.state ~= sw.state and t.back <= sw.prev.b + clear then
+                        -- XZX-50: the route comes back through a switch the train has not cleared yet (or not even
+                        -- reached: its earlier pass comes first), on the other leg. Not lined (nor pre-lined) until
+                        -- the tail is autopilot_switch_clear_m past the earlier pass; the front holds short of it.
+                        -- Same leg: nothing to throw, the normal branches below just see it lined.
+                        local togo = sw.prev.b + clear - t.back
+                        blocked = true
+                        if sw.a - t.front <= window then
+                            sw.status = "holding"
+                            sw.why = string.format("the train is still on it from its pass as switch %d (comes back on the other leg), %.0f ft to clear",
+                                sw.prev.n, togo / 30.48)
+                            hold_at(t, sw.a - hold_short - car_half, "holding short of switch " .. sw.n .. ": " .. sw.why, nil)
+                        else
+                            sw.status = "pending"
+                            sw.why = string.format("waits for the train to clear switch %d first", sw.prev.n)
+                        end
                     elseif blocked or sw.a - t.front > window then
                         local st = (sw.a - t.front <= window * 2) and io.read_state(sw.id) or nil
                         sw.status = (st ~= nil and math.abs(st - sw.state) < 0.01) and "lined" or "pending"
@@ -342,7 +396,7 @@ return function(config, util)
             local sws = {}
             if not t.manual then
                 for _, sw in ipairs(t.disp.switches) do
-                    sws[#sws + 1] = util.omap({ { "id", sw.id }, { "state", sw.state }, { "status", sw.status }, { "why", sw.why },
+                    sws[#sws + 1] = util.omap({ { "id", sw.id }, { "state", sw.state }, { "status", sw.status }, { "why", sw.why }, { "occ", sw.occ or 1 },
                         { "ahead_cm", math.floor(sw.a - (t.front or 0) + 0.5) } })
                 end
             end

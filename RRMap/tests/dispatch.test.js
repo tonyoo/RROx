@@ -271,6 +271,56 @@ test("manual warnings: a train not on autopilot sharing track with one that is, 
 });
 
 // ---- fake DOM rich enough for route-ui.js and autopilot-ui.js
+
+// XZX-50: a route that comes back through the same switch (balloon loop): one switch row per pass with that pass's leg
+function loopRoute() {
+    // segments: AA stem, 5E pass 1 (leg 0), LL loop, 5E pass 2 (leg 1, back to the toe), AA stem again
+    const pts = [], segLen = [6000, 1900, 30000, 1900, 6000];
+    let d = 0;
+    segLen.forEach((L, si) => { for (let k = 0; k <= 10; k++) { if (si > 0 && k === 0) continue; pts.push({ d: d + L * k / 10, x: 4000 + d + L * k / 10, y: 0, z: 0, seg: si }); } d += L; });
+    const segs = [{ id: "AA" }, { id: "5E" }, { id: "LL" }, { id: "5E" }, { id: "AA" }];
+    const sws = [{ id: "5E", segment: 1, required: 0, fp: [10000, 0, 11900, 0, 11900, 185] }, { id: "5E", segment: 3, required: 1, fp: [10000, 0, 11900, 0, 11900, 185] }];
+    return { result: { segments: segs, switches: sws, reversed: false }, profile: { points: pts },
+        plan: { switches: [{ id: "5E", cmdId: "5E", required: 0, current: 0, aligned: true }], conflicts: [{ id: "5E", states: [0, 1] }], misaligned: [] } };
+}
+test("XZX-50: a loop back through the same switch: a row per pass (its own leg, in route order); refused only without lining", () => {
+    const cars = trainCars("1", 4000);
+    const rt = loopRoute();
+    const b = D.buildRoute({ route: rt, cars: cars, loco: cars[0] });
+    assert.ok(!b.error, b.error);
+    const sw = b.args.switches;
+    assert.strictEqual(sw.length, 2, "one row per pass");
+    assert.deepStrictEqual(sw.map((s) => [s[0], s[1]]), [["5E", 0], ["5E", 1]]);
+    assert.ok(sw[0][2] < sw[0][3] && sw[0][3] < sw[1][2] && sw[1][2] < sw[1][3], "route order: " + JSON.stringify(sw.map((s) => s.slice(0, 4))));
+    assert.ok(Math.abs((sw[1][2] - sw[0][3]) - 30000) < 50, "the loop between the passes: " + (sw[1][2] - sw[0][3]));
+    // the switch piece spans both passes; the stem piece too
+    const p5e = b.args.pieces.filter((p) => p[0] === "5E")[0];
+    assert.ok(p5e[1] === sw[0][2] && p5e[2] === sw[1][3]);
+    // sig differs from the same route used on one leg only
+    const one = loopRoute(); one.result.switches[1].required = 0; one.plan.conflicts = [];
+    assert.notStrictEqual(D.buildRoute({ route: one, cars: cars, loco: cars[0] }).args.sig, b.args.sig);
+    // autopilot without lining: refused like before; a watched manual train: fine
+    assert.match(D.buildRoute({ route: rt, cars: cars, loco: cars[0], lineAhead: false }).error, /twice in different directions/);
+    assert.ok(!D.buildWatch({ route: rt, cars: cars }).error);
+    // auto-stop: allowed with dispatch + lining, refused otherwise
+    const ok = AP.buildAutoStop({ route: rt, cars: cars, loco: cars[0], targetMs: 8, dispatch: true });
+    assert.ok(!ok.error, ok.error);
+    assert.strictEqual(ok.switches, 2);
+    assert.match(AP.buildAutoStop({ route: rt, cars: cars, loco: cars[0], targetMs: 8, dispatch: true, lineAhead: false }).error, /twice/);
+    assert.match(AP.buildAutoStop({ route: rt, cars: cars, loco: cars[0], targetMs: 8 }).error, /twice/);
+    const cr = AP.buildCruise("1A", 8, undefined, { route: rt, cars: cars, loco: cars[0] });
+    assert.ok(!cr.error, cr.error);
+    assert.strictEqual(cr.switches, 2);
+});
+test("XZX-50: switch status of a switch used twice: the first pass not yet behind the train", () => {
+    const e = { switches: [{ id: "5E", status: "passed", occ: 1 }, { id: "5E", status: "holding", why: "the train is still on it", occ: 2 }, { id: "6F", status: "lined", occ: 1 }] };
+    const st = D.switchStatus(e);
+    assert.strictEqual(st["5E"].occ, 2);
+    assert.strictEqual(st["5E"].status, "holding");
+    const e2 = { switches: [{ id: "5E", status: "on it", occ: 1 }, { id: "5E", status: "pending", occ: 2 }] };
+    assert.strictEqual(D.switchStatus(e2)["5E"].occ, 1);
+});
+
 function fakeDom() {
     function node(tag) {
         const n = { tagName: String(tag).toUpperCase(), children: [], className: "", attrs: {}, listeners: {}, disabled: false,

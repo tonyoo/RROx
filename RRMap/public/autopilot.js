@@ -101,7 +101,8 @@
         if (route.result.reversed) return { error: "the route starts by backing up; use Flip direction so it heads out from the end that leads" };
         var warn = misalignedWarning(route.plan);
         if (warn && !(o.dispatch && o.lineAhead !== false)) return { error: warn };
-        if (route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
+        // XZX-50: allowed when RRWorld lines each pass as the train approaches (it waits for the train to clear the first)
+        if (!(o.dispatch && o.lineAhead !== false) && route.plan && route.plan.conflicts && route.plan.conflicts.length) return { error: "the route uses a switch twice in different directions" };
         var prof = route.profile && route.profile.points;
         if (!prof || prof.length < 2) return { error: "route profile not ready" };
         if (!loco || !loco.loco) return { error: "no locomotive in this train" };

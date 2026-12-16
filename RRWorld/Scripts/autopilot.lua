@@ -182,22 +182,43 @@ return function(config, util, ipc, export, mu, dispatch, curve)
     end
 
     -- Closest point on segments [from, to] of the route to (x, y): along (cm from start), lateral (cm), segment.
-    local function project(r, x, y, from, to)
-        local best_d, best_along, best_seg = nil, nil, nil
-        for i = math.max(1, from), math.min(r.n - 1, to) do
-            local ax, ay = r.x[i], r.y[i]
-            local dx, dy = r.x[i + 1] - ax, r.y[i + 1] - ay
-            local L2 = dx * dx + dy * dy
-            local t = 0
-            if L2 > 0 then t = clamp(((x - ax) * dx + (y - ay) * dy) / L2, 0, 1) end
-            local px, py = ax + dx * t, ay + dy * t
-            local d = math.sqrt((x - px) ^ 2 + (y - py) ^ 2)
-            if best_d == nil or d < best_d then
-                best_d, best_seg = d, i
-                best_along = r.cum[i] + math.sqrt(L2) * t
+    local function seg_proj(r, i, x, y)
+        local ax, ay = r.x[i], r.y[i]
+        local dx, dy = r.x[i + 1] - ax, r.y[i + 1] - ay
+        local L2 = dx * dx + dy * dy
+        local t = 0
+        if L2 > 0 then t = clamp(((x - ax) * dx + (y - ay) * dy) / L2, 0, 1) end
+        local px, py = ax + dx * t, ay + dy * t
+        return math.sqrt((x - px) ^ 2 + (y - py) ^ 2), r.cum[i] + math.sqrt(L2) * t
+    end
+    -- Nearest point of the polyline (segments from..to): along, lateral distance, segment.
+    -- XZX-50: a route can run over the same track twice (a loop back through a switch, a balloon loop's stem), so
+    -- points within 30 cm of the nearest one are ties: the one within 20 m of near (the last known position) wins,
+    -- else the one closest to it; with no near (engage) the earliest along the route.
+    local function project(r, x, y, from, to, near)
+        local lo, hi = math.max(1, from), math.min(r.n - 1, to)
+        local best_d = nil
+        for i = lo, hi do
+            local d = seg_proj(r, i, x, y)
+            if best_d == nil or d < best_d then best_d = d end
+        end
+        if best_d == nil then return nil, nil, nil end
+        local tie = best_d + 30
+        if near == nil then
+            for i = lo, hi do
+                local d, al = seg_proj(r, i, x, y)
+                if d <= tie and (near == nil or al < near) then near = al end
             end
         end
-        return best_along, best_d, best_seg
+        local bk, bd, ba, bs = nil, nil, nil, nil
+        for i = lo, hi do
+            local d, al = seg_proj(r, i, x, y)
+            if d <= tie then
+                local k = math.max(0, math.abs(al - near) - 2000)
+                if bk == nil or k < bk or (k == bk and d < bd) then bk, bd, ba, bs = k, d, al, i end
+            end
+        end
+        return ba, bd, bs
     end
 
     -- Elevation at a distance along the route (linear between points).
@@ -732,6 +753,8 @@ return function(config, util, ipc, export, mu, dispatch, curve)
             if dispatch then
                 local d, why2 = dispatch.parse(args)
                 if why2 then return false, "route: " .. why2 end
+                -- XZX-50: a loop back through a switch on the other leg that is too short for this train
+                if d and d.loop_err then return false, "route: " .. d.loop_err end
                 if d then
                     if args.head_cm == nil and mode == "auto_stop" then d.head_off = math.max(0, r.total - r.stop_at) end
                     s.disp = d
@@ -904,7 +927,7 @@ return function(config, util, ipc, export, mu, dispatch, curve)
             local A = s.ahead
             local x, y = util.actor_pos(s.car)
             if x == nil then return end
-            local along, lat, seg = project(A.r, x, y, A.seg - 3, A.seg + 40)
+            local along, lat, seg = project(A.r, x, y, A.seg - 3, A.seg + 40, A.along)
             if along == nil or lat > cfg("autopilot_curve_off_cm", 800) then
                 A.off = A.off + 1
                 if A.off >= 3 then
@@ -967,7 +990,7 @@ return function(config, util, ipc, export, mu, dispatch, curve)
             local x, y = util.actor_pos(s.car)
             if x == nil then stop(s, "loco position not readable", "safe", "disengaged", false); return end
             local r = s.route
-            local along, lat, seg = project(r, x, y, s.seg - 3, s.seg + 40)
+            local along, lat, seg = project(r, x, y, s.seg - 3, s.seg + 40, s.along)
             if along == nil then stop(s, "lost the route", "safe", "disengaged", false); return end
             -- XZX-45: cruise past the end of its route: dead-reckon on (the track beyond is not known) until the
             -- whole train has passed the end, then drop the route (and its claims) and simply cruise on
@@ -1270,9 +1293,9 @@ return function(config, util, ipc, export, mu, dispatch, curve)
     local function watch_head(w, c)
         local from, to = 1, w.r.n - 1
         if w.seg then from, to = w.seg - 5, w.seg + 60 end
-        local along, lat, seg = project(w.r, c.x, c.y, from, to)
+        local along, lat, seg = project(w.r, c.x, c.y, from, to, w.head)
         if along ~= nil and lat > cfg("autopilot_off_route_cm", 1500) and w.seg then
-            along, lat, seg = project(w.r, c.x, c.y, 1, w.r.n - 1)
+            along, lat, seg = project(w.r, c.x, c.y, 1, w.r.n - 1, w.head)
         end
         return along, lat, seg
     end

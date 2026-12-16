@@ -330,5 +330,97 @@ check("three trains: one at a time through the shared trunk, closest first (A, t
       all(("in%d" % k) in ev and ("out%d" % k) in ev for k in (1, 2, 3)) and ev["out1"] <= ev["in2"] and ev["out2"] <= ev["in3"], str(ev))
 check("three trains: all three got through, no throw under a car", front(r, 3) > CC[5] and front(r, 2) > CB[5] and len(r.bad_throws) == 0)
 
+
+# ================================================================ 9. XZX-50: a route that comes back through the same switch
+# Balloon loop: stem west of SL's toe (0,0); out through leg 0 (1900,0), round the loop, back in through leg 1
+# (1900,185) and out over the toe onto the stem again. Each pass is its own switch entry (pass 1 state 0, pass 2
+# state 1). 5 cars: train_cm 60 m, whole train 74 m; need = 60 + 2x7 + 10 (switch_clear) + 15 (hold_short) = 99 m.
+SL = 0xA010
+FPL = [0, 0, 1900, 0, 1900, 185]
+def loop_case(loop_pts, second_state=1, start_state=None, cars=5, ms=8, secs=360):
+    path = [(-100000, 0), (0, 0), (1900, 0)] + loop_pts + [(1900, 185) if second_state == 1 else (1900, 0)]
+    if second_state == 1: path += [(0, 0), (-100000, 0)]
+    else: path += [(100000, 0)]
+    C = cum(path)
+    i2 = len(path) - (3 if second_state == 1 else 2)          # index of the point where the second pass starts
+    if second_state == 1:
+        p2a, p2b = C[i2], C[i2 + 1]                             # leg 1 end -> toe
+    else:
+        p2a, p2b = C[i2 - 1], C[i2]                             # toe -> leg 0 end again
+    sws = [[hexid(SL), 0, C[1], C[2], FPL], [hexid(SL), second_state, p2a, p2b, FPL]]
+    pieces = [["AA01", C[0], C[1]], [hexid(SL), C[1], C[2]], ["LL01", C[2], p2a], [hexid(SL), p2a, p2b], ["AA01" if second_state == 1 else "BB01", p2b, C[-1]]]
+    st0 = (1 if second_state == 1 else 0) if start_state is None else start_state
+    L, r = rig([train(path, C[1] - 700 - 20000, cars=cars)], [dict(addr=SL, state=st0, max=1, fp=FPL)])
+    ok, msg = engage(L, r, 1, "cruise", path, pieces, sws, ms=ms, cars=cars)
+    rec = dict(ok=ok, msg=str(msg), gap=p2a - C[2], throws=[], bad=[], held=False, held_reason="", vmin=99, through=False, stopped=False)
+    if not ok: return rec, r
+    s = r.sw(1); last = [s.n]
+    def hook(t):
+        f, b = front(r, 1), back(r, 1)
+        if s.n != last[0]:
+            last[0] = s.n
+            rec["throws"].append((s.state, round((b - C[2]) / 100, 1), round((f - p2a) / 100, 1)))
+        # pass 1 occupied (front on/after its start, tail not yet 10 m past it): lined for pass 1
+        if f >= C[1] and b <= C[2] + 1000 and s.state != 0: rec["bad"].append(("pass1", round(t, 1), s.state))
+        # front on pass 2: lined for pass 2
+        if p2a <= f <= p2b + 500 and s.state != second_state: rec["bad"].append(("pass2", round(t, 1), s.state))
+        a = st(r, 1)
+        if a.active and a.hold_reason and "still on it" in str(a.hold_reason): rec["held"] = True; rec["held_reason"] = str(a.hold_reason)
+        if r.trains[1].v > 7: rec["up"] = True
+        if rec.get("up") and f < p2a: rec["vmin"] = min(rec["vmin"], r.trains[1].v)   # once up to speed
+        if t > 20 and f < p2a and r.trains[1].v < 0.05: rec["stopped"] = True
+        if f > p2b + 3000: rec["through"] = True; return True
+    r.run(secs, hook)
+    rec["bad_throws"] = len(r.bad_throws)
+    return rec, r
+
+# a) long loop (~600 m) on the other leg: the tail clears long before the second pass comes into the window: no hold
+ra, r = loop_case([(29856, 0), (29856, 3000), (5000, 3000)])
+check("loop 600 m, other leg: engages, 2 passes over the switch: " + ra["msg"][:90], ra["ok"] and "2 switches on the route" in ra["msg"], "gap %.0f m" % (ra["gap"] / 100))
+check("loop 600 m: thrown for pass 1, then for pass 2 only once the tail is 10+ m past pass 1, nothing under a car",
+      [x[0] for x in ra["throws"]] == [0, 1] and ra["throws"][1][1] >= 10 and not ra["bad"] and ra["bad_throws"] == 0, str(ra["throws"]) + str(ra["bad"][:3]))
+check("loop 600 m: never held for its own tail, kept speed, came back out over the toe", ra["through"] and not ra["held"] and ra["vmin"] > 6,
+      "vmin %.1f" % ra["vmin"])
+
+# b) short loop (~120 m, > the 99 m it needs) on the other leg: the second pass is inside the line-ahead window while
+# the train is still on pass 1: not pre-lined (no flip-flop), the train holds short until the tail clears, then lined
+rb, r = loop_case([(5856, 0), (5856, 3000), (5000, 3000)])
+check("loop 120 m, other leg: engages (gap %.0f m >= 99 m)" % (rb["gap"] / 100), rb["ok"], rb["msg"][:120])
+check("loop 120 m: exactly two throws (pass 1, then pass 2 after the tail is 10+ m clear): no pre-lining of pass 2, no flip-flop",
+      [x[0] for x in rb["throws"]] == [0, 1] and rb["throws"][1][1] >= 10, str(rb["throws"]))
+check("loop 120 m: held short of pass 2 for its own tail (hold reason says so, in ft)", rb["held"] and " ft to clear" in rb["held_reason"], rb["held_reason"][:140])
+check("loop 120 m: never thrown under a car, lined for each pass while on it, came back out", rb["through"] and not rb["bad"] and rb["bad_throws"] == 0,
+      str(rb["bad"][:3]))
+
+# c) loop shorter than the train needs (~52 m) on the other leg: refused at engage, in feet
+rc, r = loop_case([(3500, 0), (3500, 1500)])
+check("loop 52 m, other leg: engage refused (could never clear it), message in ft", not rc["ok"] and "could never get through" in rc["msg"] and " ft" in rc["msg"]
+      and "325 ft" in rc["msg"] and " m " not in rc["msg"], rc["msg"][:220])
+check("loop 52 m: nothing thrown, no session", len(r.throws) == 0 and not r.ap.active())
+
+# d) same leg both passes, loop (~71 m) shorter than the train: no hold, never re-thrown
+rd, r = loop_case([(2500, 0), (2500, 1000), (-1000, 1000), (-1000, 0), (0, 0)], second_state=0)
+check("loop 71 m, same leg: engages (no clearance needed)", rd["ok"], rd["msg"][:120])
+check("loop 71 m, same leg: nothing thrown, never held, no stop, through both passes",
+      len(rd["throws"]) == 0 and not rd["held"] and not rd["stopped"] and rd["through"] and not rd["bad"], str(rd["throws"]) + " vmin %.1f" % rd["vmin"])
+
+# e) parse: one entry per pass, linked; a third pass links to the second; the switch piece spans every pass
+L = LuaRuntime(unpack_returned_tuples=True)
+D = L.eval('dofile("%sdispatch.lua")' % SCRIPTS)(L.eval("({autopilot_car_half_m=7, autopilot_switch_clear_m=10, autopilot_hold_short_m=15})"),
+                                                  L.eval('dofile("%sutil.lua")' % SCRIPTS))
+d = D.parse(L.eval('({train_cm=6000, switches={{"5E",0,1000,3000},{"5E",1,20000,22000},{"5E",1,40000,42000},{"6F",0,5000,7000}}, pieces={{"AA",0,1000}}})'))
+sws = [d.switches[i] for i in range(1, len(d.switches) + 1)]
+check("parse: 4 entries in route order, passes 1/2/3 of 5E linked, need = 9900 cm",
+      [s.id for s in sws] == ["5E", "6F", "5E", "5E"] and [s.occ for s in sws] == [1, 1, 2, 3] and sws[2].prev.n == 1 and sws[3].prev.n == 3
+      and sws[2].need == 9900 and sws[2].gap == 17000 and d.loop_err is None)
+pcs = {d.pieces[i].id: (d.pieces[i].a, d.pieces[i].b) for i in range(1, len(d.pieces) + 1)}
+check("parse: the switch piece spans from its first pass to its last", pcs.get("5E") == (1000, 42000), str(pcs.get("5E")))
+d2 = D.parse(L.eval('({train_cm=6000, switches={{"5E",0,1000,3000},{"5E",1,12000,14000}}})'))
+check("parse: other leg 90 m after pass 1 (< 99 m) -> loop_err", d2.loop_err is not None and "295 ft of track" in str(d2.loop_err), str(d2.loop_err))
+d3 = D.parse(L.eval('({train_cm=6000, switches={{"5E",0,1000,3000},{"5E",0,4000,6000}}})'))
+check("parse: same leg 10 m after pass 1 -> fine", d3.loop_err is None)
+d4 = D.parse(L.eval('({train_cm=6000, switches={{"5E",0,1000,3000},{"5E",0,1000,3000}}})'))
+check("parse: the same pass sent twice is still one entry", len(d4.switches) == 1)
+
 print("\n%d passed, %d failed" % (passes, fails))
 sys.exit(1 if fails else 0)
