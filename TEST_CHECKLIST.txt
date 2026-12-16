@@ -268,3 +268,11 @@ Game map images built on your PC (XZX-52) - no game restart needed. Use the new 
 197. "RailLink.exe --rebuild-art" while RailLink is running rebuilds in that window; the map keeps working and shows the new images when it says done.
 198. "RailLink.exe --stop" during a build: the build stops, no art\game.tmp folder is left behind, the old images (if any) are untouched, and the next start builds again.
 199. This build carries all the autopilot work so far: switches lined as the train approaches and shared-track priority (145-154), crane spotting (155-166), fill water and autofire (167-176), chute spotting (177-181), curve slowdown (182-188) and loops through the same switch (189-193) behave as described there.
+Bridge folder renamed to %APPDATA%\RailLink (XZX-53) - the new RailLink.exe is already running. Do step 200 BEFORE restarting the game, then restart the game once and Ctrl+F5 the page.
+
+200. Before the game restart (the game still runs the old RRWorld): the map still shows the live world. http://127.0.0.1:4732/api/status shows "bridge" ending in \RROxBridge and "bridge_folder": "old". A map command (e.g. a switch or ping) still works.
+201. Restart the game and load a world. RRWorld.log says "bridge folder moved to ...\AppData\Roaming\RailLink (copied from ...\RROxBridge: ipc_seq.json, inbox.jsonl, ...)" and "bridge dir ...\RailLink". %APPDATA%\RailLink has world.json updating about once a second; %APPDATA%\RROxBridge\world.json stops updating.
+202. Within a few seconds the map shows the live world again without restarting RailLink. /api/status shows "bridge" ending in \RailLink and "bridge_folder": "new".
+203. Map commands work after the switch (switch, engine controls, autopilot engage). The events list shows the acks. Command ids carry on from before (no "skip stale" lines for new commands in RRWorld.log).
+204. "RailLink.exe --restart" stops and starts the map and the hub cleanly (hub connected in /api/status). Autopilot, dispatch and the other map features work as before.
+205. Later, optional: with the game and RailLink closed, %APPDATA%\RROxBridge can be deleted. Start RailLink and the game again: the map still works from %APPDATA%\RailLink.

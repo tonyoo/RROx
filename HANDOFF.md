@@ -14,7 +14,7 @@ Written 2026-12-06 for the next Grok session. Read this before editing. Anthony 
 
 - Do not launch the game. Do not run `run.bat`. It copies Lua and then opens Steam app 1696810.
 - Do not run `send.bat` or POST `/api/command` unless Anthony asks. A command writes the live inbox.
-- Do not delete `%APPDATA%\RROxBridge\inbox.jsonl`. Actor ids in it are dead after the next load, but the id counter must keep climbing.
+- Do not delete the bridge folder's `inbox.jsonl` (`%APPDATA%\RailLink`, formerly `%APPDATA%\RROxBridge`). Actor ids in it are dead after the next load, but the id counter must keep climbing.
 - Do not call `AutoSaveGame`. Do not call the 2023 raycast RPCs (`ServerSetRaycast*`, `ServerSwitchUp`, `ServerSwitchDown`, `ServerSetSplineTrackSwitch`). Exception, approved by Anthony: `ASCharacter::ServerSetRaycastCoupler` may be called from `uncouple_car` (XZX-26) and from the stuck-car rescue (XZX-24) to open couplers. No other raycast RPC, and no command that couples cars together.
 - Do not enable cheats or `teleport_car`. `config.allow_cheats` and `allow_teleport_car` stay false. The flags do not turn those commands on. The rescue (`rescue_car`, XZX-24) is the one approved exception to the car-move/respawn ban: it is its own command, gated by `config.allow_rescue_car` (default false) and `features.rescue_car`; `teleport_car` itself stays blocked.
 - Crane and chute are show-only. `ServerUseCrane` and `ServerUseChute` are missing.
@@ -72,7 +72,7 @@ The game copy of the Lua was hash-matched to `6d79196` after the 12:51 restart. 
 
 ## Bridge
 
-Directory: `%APPDATA%\RROxBridge`, which on this PC is `C:\Users\thema\AppData\Roaming\RROxBridge`.
+Directory: `%APPDATA%\RailLink` since XZX-53 (before that `%APPDATA%\RROxBridge`). On this PC: `C:\Users\thema\AppData\Roaming\RailLink`. While the game still runs a pre-XZX-53 RRWorld, the map, hub and send.ps1 use `%APPDATA%\RROxBridge` as long as its `world.json` is the newest (see the XZX-53 section).
 
 | File | Role |
 |---|---|
@@ -487,3 +487,20 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
 - World-space math (grade, coupler walks, lead-loco facing) is unchanged.
 - Tests: `node RRMap/tests/orientation.test.js` (22 checks: orientation, 180 relation to the old transform, round trip, headings, background draw, compass). Browser check on the box: screenshots before/after are 180 apart, a drag of (+160, +90) px moved the content by exactly (+160, +90), and clicking a switch at its predicted turned position opened it.
 - Browser refresh (Ctrl+F5) only.
+
+## Bridge folder renamed to `%APPDATA%\RailLink` (XZX-53, 2026-12-15)
+
+- Name: `%APPDATA%\RailLink`. Checked on the PC: `%APPDATA%\RailLink` did not exist. The launcher's per-user folder is
+  `%LOCALAPPDATA%\RailLink` (map names, logs, config backup), a different folder, so no clash. `%APPDATA%\RailroadsOnline Extended` is unrelated.
+- `RRMap/bridgedir.js`: `choose()` / `current()`. `RRMAP_BRIDGE` pins one folder (tests). Otherwise the folder whose
+  `world.json` has the newer mtime; new folder without `world.json` -> old folder; neither -> new folder.
+- `bridge.js`: `makeBridge(dir)` stays pinned (tests); `makeBridge()` follows `bridgedir.current()` on every read, lock and
+  inbox append, so commands go to the folder the running RRWorld reads. `BridgeWatcher.syncDir()` re-watches when the folder changes.
+- `hub.js`: world/commands follow the active folder; `hub.json` and one shared `hub.token` are kept in both folders (old only if it exists), synced every 2 s.
+- `hubclient.js`: accepts a folder or a function. `server.js`: `/api/status` shows `bridge` (folder in use) and `bridge_folder` (`new` / `old` / `override`).
+- `release/launcher.js`: `--stop` / `--restart` read the hub pid from `hub.json` in either folder.
+- Lua: `config.lua` default `bridge_dir = appdata .. "\\RailLink"`. `main.lua` moves a `bridge_dir` whose last part is `RROxBridge`
+  to the sibling `RailLink` (so the live config.lua, which still names RROxBridge, needs no edit). First start without
+  `ipc_seq.json` in the new folder copies `ipc_seq.json`, `inbox.jsonl`, `hub.token`, `events.jsonl`, `events.prev.jsonl` from the old folder. Old folder never changed.
+- `send.ps1`: same newest-world.json rule.
+- Tests: `node --test RRMap/tests/bridgedir.test.js` (4), `python3 RRWorld/tests/test_bridgedir.py` (14). Checklist 200-205.

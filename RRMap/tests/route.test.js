@@ -1,6 +1,6 @@
 // XZX-35 route finder tests: node --test RRMap/tests/route.test.js
 // Synthetic layouts cover the rules; the last block runs against the live world_tracks.json snapshot (read-only)
-// when it exists (%APPDATA%\RROxBridge\world_tracks.json, or RAILLINK_WORLD_TRACKS=path).
+// when it exists (%APPDATA%\RailLink\world_tracks.json, or RAILLINK_WORLD_TRACKS=path).
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
@@ -226,7 +226,11 @@ test("imperial units: feet below half a mile, miles above", () => {
 function snapshotPath() {
     if (process.env.RAILLINK_WORLD_TRACKS) return process.env.RAILLINK_WORLD_TRACKS;
     const appdata = process.env.APPDATA;
-    return appdata ? path.join(appdata, "RROxBridge", "world_tracks.json") : null;
+    if (!appdata) return null;
+    // XZX-53: the bridge folder is %APPDATA%\RailLink (was %APPDATA%\RROxBridge); use whichever snapshot is newer.
+    const cands = ["RailLink", "RROxBridge"].map((d) => path.join(appdata, d, "world_tracks.json")).filter((f) => fs.existsSync(f));
+    cands.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    return cands[0] || path.join(appdata, "RailLink", "world_tracks.json");
 }
 const snap = snapshotPath();
 const haveSnap = !!(snap && fs.existsSync(snap));

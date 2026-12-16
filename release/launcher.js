@@ -29,7 +29,8 @@ const has = function (f) { return args.indexOf(f) >= 0 || args.indexOf("/" + f.r
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.RRMAP_PORT || 4732);
 const HUB_PORT = Number(process.env.RRHUB_PORT || 4733);
-const BRIDGE = process.env.RRMAP_BRIDGE || path.join(process.env.APPDATA || ".", "RROxBridge");
+// XZX-53: hub.json is looked for in %APPDATA%\RailLink and the old %APPDATA%\RROxBridge (or RRMAP_BRIDGE only).
+const bridgedir = require("../RRMap/bridgedir.js");
 const PORTABLE = fs.existsSync(path.join(APP_DIR, "portable.txt"));
 const USER_DIR = PORTABLE ? APP_DIR : path.join(process.env.LOCALAPPDATA || APP_DIR, "RailLink");
 
@@ -77,10 +78,13 @@ function killPid(pid, label) {
 }
 
 function hubFilePid() {
-    try {
-        const doc = JSON.parse(fs.readFileSync(path.join(BRIDGE, "hub.json"), "utf8").replace(/^\uFEFF/, ""));
-        if (doc && doc.port === HUB_PORT && Number.isInteger(doc.pid)) return doc.pid;
-    } catch (e) {}
+    const dirs = process.env.RRMAP_BRIDGE ? [process.env.RRMAP_BRIDGE] : [bridgedir.newDir(), bridgedir.oldDir()];
+    for (const d of dirs) {
+        try {
+            const doc = JSON.parse(fs.readFileSync(path.join(d, "hub.json"), "utf8").replace(/^\uFEFF/, ""));
+            if (doc && doc.port === HUB_PORT && Number.isInteger(doc.pid) && alive(doc.pid)) return doc.pid;
+        } catch (e) {}
+    }
     return 0;
 }
 

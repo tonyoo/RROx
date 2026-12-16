@@ -1,6 +1,6 @@
 // XZX-48 slow down for sharp curves, map side: node --test RRMap/tests/curve.test.js
 // curve.js (radius from the track heading over a 20 m window; joints ignored), synthetic arcs, joint mismatches,
-// the real world_tracks.json when present (RAILLINK_WORLD_TRACKS=path or %APPDATA%\RROxBridge\world_tracks.json),
+// the real world_tracks.json when present (RAILLINK_WORLD_TRACKS=path or %APPDATA%\RailLink\world_tracks.json),
 // the engage / curve_ahead payloads, the bridge validation, the badge text and the autopilot-ui switch and sender.
 "use strict";
 const test = require("node:test");
@@ -133,7 +133,11 @@ test("gentle curves are not limited; an S-bend gets both halves; summary text is
 function snapshotPath() {
     if (process.env.RAILLINK_WORLD_TRACKS) return process.env.RAILLINK_WORLD_TRACKS;
     const appdata = process.env.APPDATA;
-    return appdata ? path.join(appdata, "RROxBridge", "world_tracks.json") : null;
+    if (!appdata) return null;
+    // XZX-53: the bridge folder is %APPDATA%\RailLink (was %APPDATA%\RROxBridge); use whichever snapshot is newer.
+    const cands = ["RailLink", "RROxBridge"].map((d) => path.join(appdata, d, "world_tracks.json")).filter((f) => fs.existsSync(f));
+    cands.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    return cands[0] || path.join(appdata, "RailLink", "world_tracks.json");
 }
 const snap = snapshotPath();
 const haveSnap = !!(snap && fs.existsSync(snap));

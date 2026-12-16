@@ -22,17 +22,27 @@ const { spawnSync } = require("child_process");
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.RRHUB_PORT || 4733);
-const BRIDGE = process.env.RRMAP_BRIDGE || path.join(process.env.APPDATA || ".", "RROxBridge");
+// XZX-53: the bridge folder is %APPDATA%\RailLink (or RRMAP_BRIDGE). While the game still runs the old RRWorld it
+// writes %APPDATA%\RROxBridge, so world / tracks / events and commands follow the folder with the newest world.json
+// (bridgedir.js). hub.json and hub.token are kept in both folders so the map finds the hub whichever is active.
+const bridgedir = require("./bridgedir");
+const BRIDGE = bridgedir.newDir();
 const LOG_DIR = process.env.RRHUB_LOGS || path.join(__dirname, "logs");
 const MAX_LINE = 64 * 1024;
 const MAX_QUEUE = 1024 * 1024;
 const IDEMP_MS = 120000;
 const AUTH_MS = 3000;
-const bridge = require("./bridge")(BRIDGE);
+const bridge = require("./bridge")();
 
 const hubId = crypto.randomBytes(6).toString("hex");
-const TOKEN_FILE = path.join(BRIDGE, "hub.token");
-const HUB_FILE = path.join(BRIDGE, "hub.json");
+function hubDirs() {
+    if (process.env.RRMAP_BRIDGE) return [process.env.RRMAP_BRIDGE];
+    const dirs = [bridgedir.newDir()];
+    try { if (fs.statSync(bridgedir.oldDir()).isDirectory()) dirs.push(bridgedir.oldDir()); } catch (e) {}
+    return dirs;
+}
+const tokenFile = (d) => path.join(d, "hub.token");
+const hubFile = (d) => path.join(d, "hub.json");
 
 const QUIET = process.env.RRHUB_QUIET === "1";
 
@@ -49,36 +59,75 @@ function log(msg, loud) {
     } catch (e) {}
 }
 
-function loadToken() {
-    fs.mkdirSync(BRIDGE, { recursive: true });
-    let token = "";
-    try { token = fs.readFileSync(TOKEN_FILE, "utf8").trim(); } catch (e) {}
-    if (!/^[0-9a-f]{64}$/.test(token)) {
-        token = crypto.randomBytes(32).toString("hex");
-        fs.writeFileSync(TOKEN_FILE, token, { encoding: "utf8", mode: 0o600 });
-        log("hub.token created");
-    }
+function restrictToken(file) {
     if (process.platform === "win32" && process.env.USERNAME) {
         // User-only ACL: drop inherited entries, grant the current user full control.
         const who = (process.env.USERDOMAIN ? process.env.USERDOMAIN + "\\" : "") + process.env.USERNAME;
-        const r = spawnSync("icacls", [TOKEN_FILE, "/inheritance:r", "/grant:r", who + ":F"], { encoding: "utf8", windowsHide: true });
+        const r = spawnSync("icacls", [file, "/inheritance:r", "/grant:r", who + ":F"], { encoding: "utf8", windowsHide: true });
         log("hub.token acl " + (r.status === 0 ? "set to " + who + " only" : "not changed (icacls exit " + r.status + ")"));
     }
+}
+
+function readToken(d) {
+    try {
+        const t = fs.readFileSync(tokenFile(d), "utf8").trim();
+        return /^[0-9a-f]{64}$/.test(t) ? t : "";
+    } catch (e) { return ""; }
+}
+
+// One token for both folders: the new folder's, else the old folder's (XZX-53 migration keeps it), else a new one.
+function loadToken() {
+    const dirs = hubDirs();
+    let token = "";
+    for (const d of dirs) { token = readToken(d); if (token) break; }
+    if (!token) {
+        token = crypto.randomBytes(32).toString("hex");
+        log("hub.token created");
+    }
+    TOKEN = token;
+    syncHubFiles(true);
     return token;
 }
 
-function writeHubFile(port) {
+// Keeps hub.token (same secret) and hub.json in every bridge folder that exists or is the new one.
+let hubPortWritten = 0;
+let syncedDirs = "";
+function syncHubFiles(force) {
+    const dirs = hubDirs();
+    for (const d of dirs) {
+        try {
+            fs.mkdirSync(d, { recursive: true });
+            if (TOKEN && readToken(d) !== TOKEN) {
+                fs.writeFileSync(tokenFile(d), TOKEN, { encoding: "utf8", mode: 0o600 });
+                restrictToken(tokenFile(d));
+            }
+            if (hubPortWritten && (force || syncedDirs !== dirs.join("|") || !fs.existsSync(hubFile(d)))) writeHubFileTo(d, hubPortWritten);
+        } catch (e) { log("hub files in " + d + ": " + e.message); }
+    }
+    syncedDirs = dirs.join("|");
+}
+
+function writeHubFileTo(d, port) {
     const doc = { proto: 1, port: port, pid: process.pid, hub_id: hubId, started: Math.floor(Date.now() / 1000) };
-    const tmp = HUB_FILE + ".tmp";
+    const tmp = hubFile(d) + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(doc) + "\n", "utf8");
-    fs.renameSync(tmp, HUB_FILE);
+    fs.renameSync(tmp, hubFile(d));
+}
+
+function writeHubFile(port) {
+    hubPortWritten = port;
+    for (const d of hubDirs()) {
+        try { fs.mkdirSync(d, { recursive: true }); writeHubFileTo(d, port); } catch (e) { log("hub.json in " + d + ": " + e.message); }
+    }
 }
 
 function removeHubFile() {
-    try {
-        const doc = JSON.parse(fs.readFileSync(HUB_FILE, "utf8"));
-        if (doc && doc.pid === process.pid) fs.unlinkSync(HUB_FILE);
-    } catch (e) {}
+    for (const d of hubDirs()) {
+        try {
+            const doc = JSON.parse(fs.readFileSync(hubFile(d), "utf8"));
+            if (doc && doc.pid === process.pid) fs.unlinkSync(hubFile(d));
+        } catch (e) {}
+    }
 }
 
 function isLoopback(addr) {
@@ -86,7 +135,8 @@ function isLoopback(addr) {
     return a === "127.0.0.1" || a === "::1" || a === "::ffff:127.0.0.1";
 }
 
-const TOKEN = loadToken();
+let TOKEN = "";
+loadToken();
 const clients = new Set();
 let evSeq = 0;
 let lastWorld = null;
@@ -245,7 +295,9 @@ server.on("error", function (e) {
 server.listen(PORT, HOST, function () {
     writeHubFile(PORT);
     watcher.start();
-    log("RailLink hub on " + HOST + ":" + PORT + " hub_id " + hubId + " bridge " + BRIDGE + " watch " + (watcher.watching ? "on" : "off (" + watcher.watchError + ")"), true);
+    const hubSync = setInterval(() => syncHubFiles(false), 2000); // XZX-53: hub.json / hub.token in both bridge folders
+    if (hubSync.unref) hubSync.unref();
+    log("RailLink hub on " + HOST + ":" + PORT + " hub_id " + hubId + " bridge " + bridgedir.current() + " watch " + (watcher.watching ? "on" : "off (" + watcher.watchError + ")"), true);
 });
 
 function shutdown() {

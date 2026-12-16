@@ -305,7 +305,7 @@ mdir = tempfile.mkdtemp()
 for f in os.listdir(SCRIPTS):
     if f.endswith(".lua"): _sh.copy(os.path.join(SCRIPTS, f), mdir + "/S\\" + f)
 os.makedirs(mdir + "/app", exist_ok=True)
-bridge = mdir + "/app\\RROxBridge"
+bridge = mdir + "/app\\RailLink"
 open(bridge + "\\inbox.jsonl", "w").write(json.dumps({"v": 1, "id": 1, "ts": int(time.time()), "cmd": "autopilot",
     "args": {"action": "engage", "id": "ABC123", "mode": "cruise", "target_ms": 6}}, separators=(",", ":")) + "\n")
 L = LuaRuntime(unpack_returned_tuples=True)
@@ -343,7 +343,7 @@ end
 load(io.open(mdir .. "/S\\main.lua"):read("a"), "@" .. mdir .. "/S\\main.lua")()
 local tick = _G.RRWorld_GameTick
 for i = 1, 20 do tick() end
-local f = io.open(mdir .. "/app\\RROxBridge\\world.json", "rb")
+local f = io.open(mdir .. "/app\\RailLink\\world.json", "rb")
 local wj = f and f:read("a") or ""
 return st.writes, st.reg, wj
 ''', mdir)

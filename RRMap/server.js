@@ -16,9 +16,11 @@ const PORT = Number(process.env.RRMAP_PORT || 4732);
 const ROOT = process.env.RRMAP_ROOT || __dirname;
 const PUBLIC = path.join(ROOT, "public");
 const ART_ROOT = path.join(ROOT, "art");
-const BRIDGE = process.env.RRMAP_BRIDGE || path.join(process.env.APPDATA || ".", "RROxBridge");
+// XZX-53: %APPDATA%\RailLink, or %APPDATA%\RROxBridge while the old RRWorld still writes there (bridgedir.js).
+const bridgedir = require("./bridgedir");
+const bridgeDir = bridgedir.current;
 const REPO = path.resolve(ROOT, "..");
-const bridge = require("./bridge")(BRIDGE);
+const bridge = require("./bridge")();
 const { readSnapshot, readEvents, buildCommand, appendCommand } = bridge;
 const { HubClient } = require("./hubclient");
 const { createShare, invitePage, noAccessPage, httpError, isLoopbackAddr } = require("./share");
@@ -313,7 +315,7 @@ watcher.on("events", function (rows) { if (!hubActive()) ssePush("events", { cou
 watcher.on("warn", function () {});
 watcher.start();
 
-const hub = IPC === "files" ? null : new HubClient(BRIDGE, { client: "rrmap" });
+const hub = IPC === "files" ? null : new HubClient(bridgeDir, { client: "rrmap" });
 if (hub) {
     hub.on("ev", function (topic, data) {
         if (topic === "world") {
@@ -650,7 +652,8 @@ const server = http.createServer(async function (req, res) {
         }
         if (req.method === "GET" && url.pathname === "/api/status") {
             const status = {
-                bridge: BRIDGE,
+                bridge: bridgeDir(),
+                bridge_folder: bridgedir.choose().which,
                 art: {
                     bg6: fs.existsSync(path.join(ART_ROOT, "bg6", "10")),
                     bg11: fs.existsSync(path.join(ART_ROOT, "bg11", "10")),
@@ -794,6 +797,6 @@ server.listen(PORT, HOST, function () {
         console.log("REMOTE ACCESS IS ON (listening on " + HOST + ":" + PORT + "). Only people with an invite link get in; links die when this restarts.");
         console.log("A full link can run host commands in your game until it is revoked or the map restarts.");
     }
-    console.log("Bridge " + BRIDGE);
+    console.log("Bridge " + bridgeDir() + (process.env.RRMAP_BRIDGE ? "" : " (XZX-53: %APPDATA%\\RailLink, falls back to %APPDATA%\\RROxBridge while the old RRWorld writes there)"));
     console.log("IPC " + IPC + (IPC === "files" ? " (hub disabled)" : " (hub used when running, files otherwise)") + "; push SSE; watch " + (watcher.watching ? "on" : "off"));
 });

@@ -2,7 +2,7 @@
 
 RailLink has two parts:
 
-- **RRWorld**: a UE4SS Lua mod inside the game. It writes the live world to `%APPDATA%\RROxBridge` and runs host commands from the inbox there.
+- **RRWorld**: a UE4SS Lua mod inside the game. It writes the live world to `%APPDATA%\RailLink` and runs host commands from the inbox there.
 - **RRMap**: a local web map at http://127.0.0.1:4732/. It reads those files. It never starts or stops the game.
 - **Hub** (optional, Phase 5): `RRMap\hub.js`, a helper on 127.0.0.1:4733 that watches those files, pushes changes to the map and queues the map's commands. `map.bat` starts it. If it is not running, the map uses the files directly.
 
@@ -21,7 +21,7 @@ The manual steps below still work and are what the portable zip needs.
 3. Copy the repo folder `RRWorld\Scripts\*.lua` into `Mods\RRWorld\Scripts\`. Create the folders if they are missing. The six files are `main.lua`, `config.lua`, `util.lua`, `ipc.lua`, `export.lua` and `commands.lua`.
 4. In `Mods\mods.txt`, make sure there is a line `RRWorld : 1` **above** the `; Built-in keybinds, do not move up!` comment and `Keybinds : 1`. Edit with Notepad and keep it UTF-8. Do not use PowerShell `Set-Content` on it (that writes UTF-16).
 5. Start the game. In `Mods\RRWorld\RRWorld.log` you should see `script loaded`, `watchdog: armed every 5000 ms`, `tick armed (startup): LoopInGameThreadWithDelay 100 ms` and `ready: phase 2 commands, game-thread tick`.
-6. Load a world, wait out the 20 second grace period, and check that `%APPDATA%\RROxBridge\world.json` updates about once a second.
+6. Load a world, wait out the 20 second grace period, and check that `%APPDATA%\RailLink\world.json` updates about once a second.
 
 Hot reload is off (`EnableHotReloadSystem = 0`), so **any Lua change needs a full game restart**. Settings are in `RRWorld\Scripts\config.lua` (restart after editing). `allow_cheats` and `allow_teleport_car` stay `false`. `auto_brake_locos_on_load` (default true) puts the brake on every locomotive once the world has finished loading (host only; tenders, freight and cabooses are left alone). Set it to `false` to turn that off, then restart the game. `allow_rescue_car` (default **false**) turns on the stuck-car rescue below. `allow_uncouple` (default **true**) turns on the Uncouple front / Uncouple rear buttons; it is independent of the rescue setting. `rescue_uncouple_state` (default false) is the coupler value both the uncouple button and the rescue send to open a coupler and should only be flipped if the first test shows couplers closing instead.
 
@@ -100,7 +100,7 @@ Invite links let a friend open the map. They are **off by default**: with nothin
 
 - Click **Status** in the map's top bar, or open http://127.0.0.1:4732/hub.html. It shows: which connection is active (hub or files), the hub's port and pid, whether the folder watch is on, the game exporter (live / in menu / loading / stale, seq, snapshot age, host or client, commands seen and done), the last watchdog line and the end of `RRWorld.log`, the last 50 events, and tools (Ping the game, open the map, raw status JSON).
 - **Ping the game** queues a `ping` command; with the game running and you hosting, an ack `pong` shows in Events.
-- The hub only listens on 127.0.0.1:4733 and only answers clients that prove they can read `%APPDATA%\RROxBridge\hub.token` (a random secret, readable only by your Windows user; it is never printed or logged). `hub.json` beside it says which port and pid the hub uses and holds no secret. Its log is `RRMap\logs\hub.log`.
+- The hub only listens on 127.0.0.1:4733 and only answers clients that prove they can read `%APPDATA%\RailLink\hub.token` (a random secret, readable only by your Windows user; it is never printed or logged). `hub.json` beside it says which port and pid the hub uses and holds no secret. Its log is `RRMap\logs\hub.log`.
 - **Panic switch:** create `RRMap\rrmap.json` containing `{"ipc": "files"}` and run `map.bat` again. The map then ignores the hub and works on the files alone, exactly as before Phase 5. Delete the file (or set `"auto"`) to use the hub again. If the hub stops or hangs, the map falls back to the files by itself within about 5 seconds and goes back to the hub when it returns.
 - The game side does not change: RRWorld still only reads and writes files. The hub never touches the game.
 
@@ -116,4 +116,15 @@ Invite links let a friend open the map. They are **off by default**: with nothin
 - **Pencil greyed out:** the map server is older than the page; run `map.bat` again.
 - **Status page says "Hub: off" with a note:** the hub is not running or `hub.token` could not be read. The map still works on the files. Run `map.bat` again to start the hub, and read `RRMap\logs\hub.log`.
 - **A command says "the hub did not confirm the command":** the hub stopped answering while the command was in flight. Look at Events before sending it again (it may already be queued). The map switches to the files within a few seconds.
-- **Logs:** `Mods\RRWorld\RRWorld.log`, `ue4ss\UE4SS.log`, `Mods\RRAutoSave\RRAutoSave.log`, `RRMap\logs\hub.log`, crashes in `%LOCALAPPDATA%\arr\Saved\Crashes`. Bridge files: `%APPDATA%\RROxBridge` (`world.json`, `world_tracks.json`, `inbox.jsonl`, `events.jsonl`, `hub.json`, `hub.token`). Do not delete `inbox.jsonl`.
+- **Logs:** `Mods\RRWorld\RRWorld.log`, `ue4ss\UE4SS.log`, `Mods\RRAutoSave\RRAutoSave.log`, `RRMap\logs\hub.log`, crashes in `%LOCALAPPDATA%\arr\Saved\Crashes`. Bridge files: `%APPDATA%\RailLink` (until XZX-53: `%APPDATA%\RROxBridge`) (`world.json`, `world_tracks.json`, `inbox.jsonl`, `events.jsonl`, `hub.json`, `hub.token`). Do not delete `inbox.jsonl`.
+
+## Bridge folder renamed to RailLink (XZX-53)
+
+The files RRWorld and the map share now live in `%APPDATA%\RailLink` (before: `%APPDATA%\RROxBridge`).
+Nothing to do by hand: after the update, until you restart the game, the old RRWorld still writes `%APPDATA%\RROxBridge`,
+and the map keeps using that folder while its `world.json` is the newest. When you restart the game, the new RRWorld
+writes `%APPDATA%\RailLink` and copies `ipc_seq.json`, `inbox.jsonl`, `hub.token` and `events.jsonl` over from the old
+folder the first time (so command ids keep climbing). The old folder is left as it was. Once the game has been
+restarted and `%APPDATA%\RailLink\world.json` updates, `%APPDATA%\RROxBridge` can be deleted (with the game and
+RailLink closed). A `config.lua` that still says `bridge_dir = appdata .. "\\RROxBridge"` is fine: RRWorld uses
+`%APPDATA%\RailLink` anyway. Any other `bridge_dir` is used as written.

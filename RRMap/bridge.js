@@ -184,9 +184,15 @@ function stripControls(value) {
     return String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
 }
 
-module.exports = function makeBridge(BRIDGE) {
+const bridgedir = require("./bridgedir");
+
+// XZX-53: makeBridge(dir) is pinned to dir (tests); makeBridge() follows bridgedir.current().
+module.exports = function makeBridge(FIXED) {
+    const pinned = typeof FIXED === "string" && FIXED !== "";
+    function dir() { return pinned ? FIXED : bridgedir.current(); }
+    const BRIDGE = pinned ? FIXED : bridgedir.newDir();
     function readSnapshot(name) {
-        const full = path.join(BRIDGE, name);
+        const full = path.join(dir(), name);
         let buf;
         try {
             buf = fs.readFileSync(full);
@@ -210,8 +216,8 @@ module.exports = function makeBridge(BRIDGE) {
     }
 
     function withInboxLock(fn) {
-        fs.mkdirSync(BRIDGE, { recursive: true });
-        const lock = path.join(BRIDGE, "inbox.lock");
+        fs.mkdirSync(dir(), { recursive: true });
+        const lock = path.join(dir(), "inbox.lock");
         const deadline = Date.now() + 2000;
         let fd = null;
         while (Date.now() < deadline) {
@@ -239,14 +245,14 @@ module.exports = function makeBridge(BRIDGE) {
     function nextId() {
         let last = 0;
         try {
-            const seq = JSON.parse(fs.readFileSync(path.join(BRIDGE, "ipc_seq.json"), "utf8"));
+            const seq = JSON.parse(fs.readFileSync(path.join(dir(), "ipc_seq.json"), "utf8"));
             ["last_seen_id", "last_done_id"].forEach(function (name) {
                 const n = Number(seq[name]);
                 if (Number.isFinite(n) && n > last) last = n;
             });
         } catch (e) {}
         try {
-            const text = fs.readFileSync(path.join(BRIDGE, "inbox.jsonl"), "utf8");
+            const text = fs.readFileSync(path.join(dir(), "inbox.jsonl"), "utf8");
             text.split(/\n/).forEach(function (line) {
                 const m = line.match(/"id"\s*:\s*(\d+)/);
                 if (m) last = Math.max(last, Number(m[1]));
@@ -338,7 +344,7 @@ module.exports = function makeBridge(BRIDGE) {
             const ts = Math.floor(Date.now() / 1000);
             const line = JSON.stringify({ v: 1, id: id, ts: ts, cmd: built.cmd, args: built.args });
             if (Buffer.byteLength(line) > LINE_MAX) throw new Error("line too long");
-            fs.appendFileSync(path.join(BRIDGE, "inbox.jsonl"), line + "\n");
+            fs.appendFileSync(path.join(dir(), "inbox.jsonl"), line + "\n");
             return { id: id, ts: ts, cmd: built.cmd, line: line };
         });
     }
@@ -346,7 +352,7 @@ module.exports = function makeBridge(BRIDGE) {
     function readEvents(after) {
         let text = "";
         try {
-            text = fs.readFileSync(path.join(BRIDGE, "events.jsonl"), "utf8");
+            text = fs.readFileSync(path.join(dir(), "events.jsonl"), "utf8");
         } catch (e) {
             return [];
         }
@@ -400,8 +406,8 @@ module.exports = function makeBridge(BRIDGE) {
         tryWatch() {
             if (this.stopped) return;
             try {
-                fs.mkdirSync(BRIDGE, { recursive: true });
-                this.watcher = fs.watch(BRIDGE, { persistent: false }, (evt, file) => this.onFsEvent(file));
+                fs.mkdirSync(dir(), { recursive: true });
+                this.watcher = fs.watch(dir(), { persistent: false }, (evt, file) => this.onFsEvent(file));
                 this.watcher.on("error", (e) => this.onWatchFail(e));
                 this.watching = true;
                 this.watchError = "";
@@ -434,7 +440,7 @@ module.exports = function makeBridge(BRIDGE) {
         }
         changed(file) {
             try {
-                const st = fs.statSync(path.join(BRIDGE, file));
+                const st = fs.statSync(path.join(dir(), file));
                 const key = st.size + ":" + st.mtimeMs;
                 if (this.stamps[file] === key) return false;
                 this.stamps[file] = key;
@@ -445,7 +451,23 @@ module.exports = function makeBridge(BRIDGE) {
                 return false;
             }
         }
+        // XZX-53: when the active folder changes (the game restarted onto the new RRWorld, or back), watch the
+        // new folder and forget the old file stamps so its snapshot is read afresh.
+        syncDir() {
+            const d = dir();
+            if (this.watchedDir === d) return;
+            const first = this.watchedDir === undefined;
+            this.watchedDir = d;
+            if (first) return;
+            if (this.watcher) { try { this.watcher.close(); } catch (e) {} }
+            this.watcher = null;
+            this.watching = false;
+            this.stamps = {};
+            clearTimeout(this.rewatch);
+            if (!this.stopped) this.tryWatch();
+        }
         checkAll(first) {
+            this.syncDir();
             this.check("world", first);
             this.check("tracks", first);
             this.check("events", first);
@@ -493,5 +515,5 @@ module.exports = function makeBridge(BRIDGE) {
         }
     }
 
-    return { BRIDGE, CONTROLS, NAME_MAX, stripControls, readSnapshot, readEvents, nextId, withInboxLock, appendCommand, buildCommand, hexId, BridgeWatcher };
+    return { BRIDGE, bridgeDir: dir, pinned: pinned, CONTROLS, NAME_MAX, stripControls, readSnapshot, readEvents, nextId, withInboxLock, appendCommand, buildCommand, hexId, BridgeWatcher };
 };

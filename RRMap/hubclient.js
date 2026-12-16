@@ -14,7 +14,8 @@ const MAX_LINE = 64 * 1024;
 class HubClient extends EventEmitter {
     constructor(bridgeDir, opts) {
         super();
-        this.bridgeDir = bridgeDir;
+        this.bridgeDir = bridgeDir; // XZX-53: a folder, or a function returning the folder in use now
+        this.dir = () => (typeof this.bridgeDir === "function" ? this.bridgeDir() : this.bridgeDir);
         this.clientName = (opts && opts.client) || "rrmap";
         this.clientId = this.clientName + "-" + process.pid + "-" + crypto.randomBytes(4).toString("hex");
         this.state = "off";          // off | connecting | connected
@@ -40,7 +41,7 @@ class HubClient extends EventEmitter {
         if (this.sock) this.sock.destroy();
     }
     readInfo() {
-        const info = JSON.parse(fs.readFileSync(path.join(this.bridgeDir, "hub.json"), "utf8").replace(/^\uFEFF/, ""));
+        const info = JSON.parse(fs.readFileSync(path.join(this.dir(), "hub.json"), "utf8").replace(/^\uFEFF/, ""));
         const port = Number(info.port);
         if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("hub.json has no port");
         return info;
@@ -63,7 +64,7 @@ class HubClient extends EventEmitter {
         let info, token;
         try {
             info = this.readInfo();
-            token = fs.readFileSync(path.join(this.bridgeDir, "hub.token"), "utf8").trim();
+            token = fs.readFileSync(path.join(this.dir(), "hub.token"), "utf8").trim();
             if (!token) throw new Error("hub.token is empty");
         } catch (e) {
             this.fail(e.code === "ENOENT" ? "hub not running (no hub.json / hub.token)" : (e.message || "hub files unreadable"));

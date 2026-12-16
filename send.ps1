@@ -6,7 +6,20 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$dir = Join-Path $env:APPDATA "RROxBridge"
+# XZX-53: the bridge folder is %APPDATA%\RailLink (was %APPDATA%\RROxBridge). Use whichever has the newest world.json,
+# so commands reach the RRWorld that is running (the old one until the game is restarted onto the new build).
+$new = Join-Path $env:APPDATA "RailLink"
+$old = Join-Path $env:APPDATA "RROxBridge"
+$dir = $new
+$newWorld = Join-Path $new "world.json"
+$oldWorld = Join-Path $old "world.json"
+$hasNew = Test-Path $newWorld
+$hasOld = Test-Path $oldWorld
+if (-not $hasNew -and $hasOld) {
+    $dir = $old
+} elseif ($hasNew -and $hasOld) {
+    if ((Get-Item $oldWorld).LastWriteTimeUtc -gt (Get-Item $newWorld).LastWriteTimeUtc) { $dir = $old }
+}
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 $last = [int64]0

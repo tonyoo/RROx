@@ -25,7 +25,8 @@ return {
     grace_seconds = 20,
     verbose = true,
     export_player_money = false,
-    bridge_dir = appdata .. "\\RROxBridge",
+    -- XZX-53: %APPDATA%\RailLink. An older config.lua that still says %APPDATA%\RROxBridge is moved there by main.lua.
+    bridge_dir = appdata .. "\\RailLink",
     skip_world_patterns = { "menu", "entry", "lobby", "title", "startup" },
     max_tracks = 4000,
     max_actors = 2000,

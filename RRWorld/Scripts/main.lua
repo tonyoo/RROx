@@ -55,6 +55,53 @@ local ok_boot, boot_err = pcall(function()
     local config = load_sibling("config")
     local util = load_sibling("util")
     util.set_log(log)
+
+    -- XZX-53: the bridge folder is %APPDATA%\RailLink (was %APPDATA%\RROxBridge). A config.lua kept from an older
+    -- install still names %APPDATA%\RROxBridge; that old default moves to the new folder here (config.lua is not
+    -- edited). Any other bridge_dir is left as it is. The first start on the new folder copies the files worth
+    -- keeping from the old one (ipc_seq.json so command ids keep climbing, inbox.jsonl, hub.token, events).
+    -- The old folder is never changed or deleted.
+    do
+        local d = tostring(config.bridge_dir or "")
+        local trimmed = d:gsub("[\\/]+$", "")
+        local leaf = trimmed:match("([^\\/]+)$")
+        if leaf and leaf:lower() == "rroxbridge" then
+            local old_dir = trimmed
+            local new_dir = trimmed:sub(1, #trimmed - #leaf) .. "RailLink"
+            config.bridge_dir = new_dir
+            local function exists(p)
+                local f = io.open(p, "rb")
+                if f then f:close() return true end
+                return false
+            end
+            local function copy_file(src, dst)
+                local f = io.open(src, "rb")
+                if not f then return false end
+                local data = f:read("*a") or ""
+                f:close()
+                local tmp = dst .. ".migrating"
+                local o = io.open(tmp, "wb")
+                if not o then return false end
+                o:write(data)
+                o:close()
+                os.remove(dst)
+                return os.rename(tmp, dst) and true or false
+            end
+            if not exists(new_dir .. "\\ipc_seq.json") and exists(old_dir .. "\\ipc_seq.json") then
+                pcall(function() os.execute('cmd /c mkdir "' .. new_dir .. '"') end)
+                local copied = {}
+                for _, name in ipairs({ "ipc_seq.json", "inbox.jsonl", "hub.token", "events.jsonl", "events.prev.jsonl" }) do
+                    if not exists(new_dir .. "\\" .. name) and exists(old_dir .. "\\" .. name) then
+                        if copy_file(old_dir .. "\\" .. name, new_dir .. "\\" .. name) then copied[#copied + 1] = name end
+                    end
+                end
+                log("bridge folder moved to " .. new_dir .. " (copied from " .. old_dir .. ": " .. (#copied > 0 and table.concat(copied, ", ") or "nothing") .. ")")
+            else
+                log("bridge folder " .. new_dir .. " (config.lua still names " .. old_dir .. ")")
+            end
+        end
+    end
+
     local ipc = load_sibling("ipc")(config, util)
     local export = load_sibling("export")(config, util, ipc)
     -- XZX-37: MU sync for trains with 2+ locos. Costs nothing while no such train exists. Optional: a missing
