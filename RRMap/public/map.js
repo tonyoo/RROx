@@ -3809,9 +3809,44 @@
     }
 
     function playerZ() {
+        // XZX-60: the local (host) player when the mod marks it (players[].local), else the first player.
         var players = world && world.players || [];
-        if (!players.length || players[0].z == null) return 0;
-        return Number(players[0].z);
+        var me = null;
+        for (var i = 0; i < players.length; i++) if (players[i] && players[i].local === true) { me = players[i]; break; }
+        if (!me) me = players[0];
+        if (!me || me.z == null) return 0;
+        return Number(me.z);
+    }
+
+    // XZX-60: estimate of the ground height (world cm) at x/y from what the map already has: track splines from
+    // world_tracks.json (sampled) and industries, facilities, turntables, frames and players from world.json.
+    // The nearest known point within 30 m (98 ft) is the estimate; farther away, the highest known point within
+    // 150 m (492 ft), so the fallback drops from above. null when nothing is known nearby. The mod does its own
+    // ground trace and check; this is a hint for it (args.ground_z) and keeps older mods closer to the ground.
+    function teleportGroundZ(x, y) {
+        var NEAR = 3000, LOCAL = 15000;
+        var best = null, bestD = Infinity, localMax = null;
+        function add(px, py, pz) {
+            px = Number(px); py = Number(py); pz = Number(pz);
+            if (!isFinite(px) || !isFinite(py) || !isFinite(pz)) return;
+            var d = Math.sqrt((px - x) * (px - x) + (py - y) * (py - y));
+            if (d < bestD) { bestD = d; best = pz; }
+            if (d <= LOCAL && (localMax == null || pz > localMax)) localMax = pz;
+        }
+        var list = (tracks && tracks.tracks) || [];
+        list.forEach(function (tr) {
+            var g = pieceGeom(tr);
+            if (!g) { if (tr) add(tr.x, tr.y, tr.z); return; }
+            var len = Math.sqrt(Math.pow(g.p1.x - g.p0.x, 2) + Math.pow(g.p1.y - g.p0.y, 2));
+            var n = Math.max(2, Math.min(40, Math.ceil(len / 500) + 1));
+            for (var i = 0; i <= n; i++) { var p = splineAt(g, i / n); add(p.x, p.y, p.z); }
+        });
+        ["frames", "industries", "facilities", "turntables", "players", "switches"].forEach(function (k) {
+            ((world && world[k]) || []).forEach(function (o) { if (o) add(o.x, o.y, o.z); });
+        });
+        if (best == null) return null;
+        if (bestD <= NEAR) return best;
+        return localMax != null ? localMax : best;
     }
 
     function applyFollow() {
@@ -3846,7 +3881,7 @@
         var ground = activeGround();
         var groundName = groundLabel(ground);
         setStatus((world.level || "World") + " · " + host + " · seq " + world.seq + " · " + frames + " frames · " + players + " players" + (liveOk() ? "" : " \u00b7 not live") + (groundName ? " · " + groundName : ""));
-        if (teleportMode) setHint("Teleport mode. Click the map. The game adds 500 to Z.");
+        if (teleportMode) setHint("Teleport mode. Click the map. You land just above the ground there.");
         else if (ground && ground.img && oldImgs[ground.img] && oldImgs[ground.img].state === "missing") setHint("RRMap\\public\\bg\\" + ground.img + ".jpg is missing. Pull the prototype branch again.");
         else if (!ground && groundChoice !== "none") {
             if (gameManifestState === "missing") setHint(gameArtHint());
@@ -4017,7 +4052,10 @@
         if (teleportMode) {
             hideChooser();
             var spot = screenToWorld(sx, sy);
-            sendCommand("teleport", { x: spot.x, y: spot.y, z: playerZ() });
+            var tpArgs = { x: spot.x, y: spot.y, z: playerZ() };
+            var gz = teleportGroundZ(spot.x, spot.y);
+            if (gz != null && isFinite(gz)) tpArgs.ground_z = Math.round(gz * 10) / 10;
+            sendCommand("teleport", tpArgs);
             return;
         }
         if (routeUI && routeUI.picking()) {

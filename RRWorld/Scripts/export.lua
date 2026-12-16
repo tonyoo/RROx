@@ -1160,6 +1160,38 @@ return function(config, util, ipc)
 
         t = os.clock()
         local player_rows = util.each(alive_only(G.players), export_player, config.max_actors)
+        -- XZX-60: with several players, mark the local (host) conductor so the map can use its height.
+        if #player_rows > 1 then
+            local alive = alive_only(G.players)
+            local function yes(obj, m)
+                local ok, v = pcall(function() return obj[m](obj) end)
+                return ok and v == true
+            end
+            local idx = nil
+            for i = 1, math.min(#alive, #player_rows) do
+                if yes(alive[i], "IsLocallyControlled") then idx = i; break end
+            end
+            if not idx then
+                for i = 1, math.min(#alive, #player_rows) do
+                    local pc = util.child(alive[i], "PlayerController")
+                    if pc and yes(pc, "IsLocalPlayerController") then idx = i; break end
+                end
+            end
+            -- match by id: a player whose row could not be built is left out of player_rows
+            local lid = idx and util.id_of(alive[idx]) or nil
+            if lid then
+                for j = 1, #player_rows do
+                    local row = player_rows[j]
+                    if type(row) == "table" and row.kvs then
+                        for q = 1, #row.kvs do
+                            if row.kvs[q][1] == "id" and row.kvs[q][2] == lid then
+                                row.kvs[#row.kvs + 1] = { "local", true }
+                            end
+                        end
+                    end
+                end
+            end
+        end
         perf_add("players", (os.clock() - t) * 1000)
 
         t = os.clock()

@@ -223,27 +223,216 @@ return function(config, util, ipc, export, autopilot, mu)
         return false, tostring(last_err or "no setter")
     end
 
-    local function do_teleport(args)
-        local x, y, z
-        if args.to ~= nil then
-            local names = nil
-            if args.to == "frame" then names = FRAME_CLASSES
-            elseif args.to == "industry" then names = INDUSTRY_CLASSES
-            else return false, "bad teleport target" end
-            local obj = find_id(names, args.id)
-            if not obj then return false, "target not found" end
-            x, y, z = util.actor_pos(obj)
-            if x == nil then return false, "target has no location" end
-        else
-            x = tonumber(args.x)
-            y = tonumber(args.y)
-            z = tonumber(args.z)
-            if x == nil or y == nil or z == nil then return false, "bad coordinates" end
+    -- XZX-60: teleport onto the ground. Before, the map sent the click's X/Y with the FIRST player's current Z and
+    -- the game added teleport_z_offset (500 cm = 16 ft), so a click on ground more than ~16 ft above that player put
+    -- the conductor inside or under the terrain. Now the mod finds the ground at the target itself:
+    --   1. a downward line trace (KismetSystemLibrary:LineTraceSingle, Visibility, from 50000 cm down; the same
+    --      call the old RROx "Read Height" used), tried before the move and again on later ticks after it;
+    --   2. the track, industry, facility, turntable, car and player positions around the target (mod side);
+    --   3. args.ground_z, the map's own estimate from world_tracks.json and world.json (optional).
+    -- The conductor is put teleport_z_offset above the ground found, never below (known ground + margin). If the
+    -- trace finds nothing before the move (terrain far away may have no collision loaded yet), he is put
+    -- teleport_drop_margin above the highest known ground nearby so he falls onto it, and the follow-up checks
+    -- lift him if he still ends up under the ground. The conductor moved is the local (host) player.
+    -- Never K2_SetActorLocation. Config keys (defaults here, config.lua untouched): teleport_ground_check (true),
+    -- teleport_drop_margin (1500 cm = 49 ft), teleport_followup_seconds (6).
+    local TURNTABLE_CLASSES = { "Turntable", "ATurntable" }
+    local FACILITY_CLASSES = { "WaterTower", "AWaterTower", "SandHouse", "ASandHouse" }
+    local tp_follow = nil
+
+    local function tp_num(key, default)
+        local v = tonumber(config[key])
+        if v == nil then return default end
+        return v
+    end
+
+    local function ft(cm)
+        return string.format("%.0f ft", cm / 30.48)
+    end
+
+    local function addr_of(obj)
+        local ok, a = pcall(function() return obj:GetAddress() end)
+        if ok and a ~= nil then return tostring(a) end
+        return nil
+    end
+
+    local function call_true(obj, method)
+        local ok, v = pcall(function() return obj[method](obj) end)
+        return ok and v == true
+    end
+
+    -- The local (host) conductor: the character that is locally controlled, else the one whose PlayerController is
+    -- the local controller, else the character the local controller possesses. Falls back to the first character.
+    local function local_conductor()
+        local list = util.find_first(PLAYER_CLASSES)
+        if #list == 0 then return nil, "none" end
+        if #list == 1 then return list[1], "only player" end
+        for i = 1, #list do
+            if call_true(list[i], "IsLocallyControlled") then return list[i], "locally controlled" end
         end
-        local offset = config.teleport_z_offset or 500
-        z = z + offset
-        local player = first_of(PLAYER_CLASSES)
-        if not player then return false, "no conductor" end
+        for i = 1, #list do
+            local pc = util.child(list[i], "PlayerController")
+            if pc and call_true(pc, "IsLocalPlayerController") then return list[i], "local controller" end
+        end
+        local pcs = util.find_all("PlayerController")
+        for _, pc in ipairs(pcs) do
+            if call_true(pc, "IsLocalPlayerController") then
+                local pawn = util.child(pc, "Pawn")
+                local pa = pawn and addr_of(pawn) or nil
+                if pa then
+                    for i = 1, #list do
+                        if addr_of(list[i]) == pa then return list[i], "local controller pawn" end
+                    end
+                end
+            end
+        end
+        return list[1], "first player"
+    end
+
+    local ksl_cache = nil
+    local function kismet_system()
+        if ksl_cache ~= nil then return ksl_cache or nil end
+        local obj = nil
+        if type(StaticFindObject) == "function" then
+            local ok, o = pcall(StaticFindObject, "/Script/Engine.Default__KismetSystemLibrary")
+            if ok and util.is_real(o) then obj = o end
+        end
+        ksl_cache = obj or false
+        return obj
+    end
+
+    local function comp(v, key)
+        if v == nil then return nil end
+        local ok, n = pcall(function() return v[key] end)
+        if ok and type(n) == "number" then return n end
+        local ok2, g = pcall(function() return v:get() end)
+        if ok2 and g ~= nil then
+            local ok3, n2 = pcall(function() return g[key] end)
+            if ok3 and type(n2) == "number" then return n2 end
+        end
+        return nil
+    end
+
+    -- One downward trace. Returns hit z, or nil plus why.
+    local function trace_once(world_ctx, x, y, z_top, z_bottom, channel, complex, ignore)
+        local ksl = kismet_system()
+        if not ksl then return nil, "no KismetSystemLibrary" end
+        local hit = {}
+        local colour = { R = 0.0, G = 0.0, B = 0.0, A = 0.0 }
+        local ok, was_hit, ret_hit = pcall(function()
+            return ksl:LineTraceSingle(world_ctx, location_table(x, y, z_top), location_table(x, y, z_bottom),
+                channel, complex, ignore, 0, hit, true, colour, colour, 0.0)
+        end)
+        if not ok then return nil, "trace error: " .. tostring(was_hit) end
+        if was_hit ~= true then return nil, "no hit" end
+        local z = nil
+        local ok_ip, ip = pcall(function() return hit.ImpactPoint end)
+        if ok_ip then z = comp(ip, "Z") end
+        if z == nil then
+            local ok_l, loc = pcall(function() return hit.Location end)
+            if ok_l then z = comp(loc, "Z") end
+        end
+        -- some UE4SS builds may hand the out struct back as a return value instead
+        if z == nil and type(ret_hit) ~= "boolean" and ret_hit ~= nil then
+            local ok_r, ip2 = pcall(function() return ret_hit.ImpactPoint end)
+            if ok_r then z = comp(ip2, "Z") end
+        end
+        if z == nil then return nil, "hit without a readable point" end
+        return z, nil
+    end
+
+    -- Ground trace at x/y: Visibility first, then Camera; simple then complex collision.
+    local function ground_trace(world_ctx, player, x, y, floor_z)
+        if not world_ctx then return nil, "no world" end
+        local top = 50000.0
+        local bottom = math.min(-20000.0, (floor_z or 0) - 20000.0)
+        local ignore = {}
+        if player then ignore[1] = player end
+        local why = nil
+        for _, complex in ipairs({ false, true }) do
+            for _, channel in ipairs({ 0, 1 }) do
+                local z, w = trace_once(world_ctx, x, y, top, bottom, channel, complex, ignore)
+                if z ~= nil then return z, nil end
+                why = w
+                if w and w:find("trace error", 1, true) and channel == 0 and not complex then
+                    -- the call itself failed: retrying other channels will not help
+                    return nil, why
+                end
+            end
+        end
+        return nil, why
+    end
+
+    local function tp_vec3(obj, prop)
+        local x, y, z = util.prop_xyz(obj, prop)
+        if x == nil then return nil end
+        return { x = x, y = y or 0, z = z or 0 }
+    end
+
+    local function spline_point(a, b, ta, tb, u)
+        if not ta or not tb then
+            return a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u
+        end
+        local o = 1 - u
+        local function h(p0, m0, p1, m1)
+            return o * o * o * p0 + 3 * o * o * u * (p0 + m0 / 3) + 3 * o * u * u * (p1 - m1 / 3) + u * u * u * p1
+        end
+        return h(a.x, ta.x, b.x, tb.x), h(a.y, ta.y, b.y, tb.y), h(a.z, ta.z, b.z, tb.z)
+    end
+
+    -- Known ground near x/y from the world's own objects.
+    -- Returns { near_z, near_d, near_kind, local_max, local_n, wide_max, wide_n }.
+    local NEAR_CM = 3000     -- 98 ft: known points this close count as the ground at the target
+    local LOCAL_CM = 15000   -- 492 ft: highest known ground around the target
+    local WIDE_CM = 60000    -- 1969 ft
+    local function known_ground(x, y, player)
+        local g = { local_n = 0, wide_n = 0 }
+        local function add(px, py, pz, kind)
+            if px == nil or py == nil or pz == nil then return end
+            local d = math.sqrt((px - x) ^ 2 + (py - y) ^ 2)
+            if not g.near_d or d < g.near_d then g.near_d, g.near_z, g.near_kind = d, pz, kind end
+            if d <= LOCAL_CM then
+                g.local_n = g.local_n + 1
+                if not g.local_max or pz > g.local_max then g.local_max = pz end
+            end
+            if d <= WIDE_CM then
+                g.wide_n = g.wide_n + 1
+                if not g.wide_max or pz > g.wide_max then g.wide_max = pz end
+            end
+        end
+        local tracks = util.find_first(TRACK_CLASSES)
+        for i = 1, math.min(#tracks, config.max_tracks or 4000) do
+            local t = tracks[i]
+            local a, b = tp_vec3(t, "StartLocation"), tp_vec3(t, "endlocation")
+            if a and b then
+                local ta, tb = tp_vec3(t, "StartTangent"), tp_vec3(t, "EndTangent")
+                local n = math.max(2, math.min(40, math.ceil(math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2) / 500) + 1))
+                for s = 0, n do
+                    local px, py, pz = spline_point(a, b, ta, tb, s / n)
+                    add(px, py, pz, "track")
+                end
+            else
+                local px, py, pz = util.actor_pos(t)
+                add(px, py, pz, "track")
+            end
+        end
+        local groups = {
+            { INDUSTRY_CLASSES, "industry" }, { FACILITY_CLASSES, "facility" }, { TURNTABLE_CLASSES, "turntable" },
+            { FRAME_CLASSES, "car" }, { PLAYER_CLASSES, "player" },
+        }
+        for _, grp in ipairs(groups) do
+            local list = util.find_first(grp[1])
+            for i = 1, math.min(#list, config.max_actors or 2000) do
+                if not (player and addr_of(list[i]) == addr_of(player)) then
+                    local px, py, pz = util.actor_pos(list[i])
+                    add(px, py, pz, grp[2])
+                end
+            end
+        end
+        return g
+    end
+
+    local function move_player(player, x, y, z)
         local vec = location_table(x, y, z)
         local ok, err = pcall(function() player:ServerSetNewPlayerLocation(player, vec) end)
         if not ok then
@@ -258,8 +447,143 @@ return function(config, util, ipc, export, autopilot, mu)
                 end
             end
         end
+        return ok, err
+    end
+
+    local function do_teleport(args)
+        local x, y, z
+        local target_z = nil
+        if args.to ~= nil then
+            local names = nil
+            if args.to == "frame" then names = FRAME_CLASSES
+            elseif args.to == "industry" then names = INDUSTRY_CLASSES
+            else return false, "bad teleport target" end
+            local obj = find_id(names, args.id)
+            if not obj then return false, "target not found" end
+            x, y, z = util.actor_pos(obj)
+            if x == nil then return false, "target has no location" end
+            target_z = z
+        else
+            x = tonumber(args.x)
+            y = tonumber(args.y)
+            z = tonumber(args.z)
+            if x == nil or y == nil or z == nil then return false, "bad coordinates" end
+        end
+        local offset = config.teleport_z_offset or 500
+        local player, who = local_conductor()
+        if not player then return false, "no conductor" end
+        tp_follow = nil
+
+        if config.teleport_ground_check == false then
+            local ok, err = move_player(player, x, y, z + offset)
+            if not ok then return false, tostring(err) end
+            return true, string.format("teleport called, z offset %.0f", offset)
+        end
+
+        local margin = tp_num("teleport_drop_margin", 1500)
+        local ok_g, g = pcall(known_ground, x, y, player)
+        if not ok_g or type(g) ~= "table" then g = { local_n = 0, wide_n = 0 } end
+        local map_z = tonumber(args.ground_z)
+        local px, py, pz = util.actor_pos(player)
+
+        -- best estimate of the ground at the target, from what is known
+        local est, est_src, confident = nil, nil, false
+        if target_z ~= nil then
+            est, est_src, confident = target_z, "target", true
+        end
+        if g.near_z and g.near_d <= NEAR_CM then
+            if est == nil or g.near_z > est then est, est_src = g.near_z, "nearest " .. tostring(g.near_kind) end
+            confident = true
+        end
+        if map_z ~= nil and (est == nil or map_z > est) then
+            est, est_src = map_z, "map estimate"
+            confident = true
+        end
+        if est == nil and g.near_z then est, est_src = g.near_z, "nearest " .. tostring(g.near_kind) end
+        if est == nil and pz ~= nil then est, est_src = pz, "conductor height" end
+        if est == nil then est, est_src = z, "sent height" end
+
+        local world_ctx = nil
+        do
+            local gm = game_mode()
+            if gm then
+                local okw, w = pcall(function() return gm:GetWorld() end)
+                if okw and w ~= nil then world_ctx = w end
+            end
+            if not world_ctx then world_ctx = player end
+        end
+        local floor_z = math.min(est, pz or est)
+        local hit, why = ground_trace(world_ctx, player, x, y, floor_z)
+
+        local ground, src, drop = nil, nil, false
+        if hit ~= nil then
+            ground, src = hit, "ground trace"
+            -- a trace that lands far below everything known is suspect (hit something under the terrain)
+            if confident and hit < est - 3000 then ground, src = est, est_src .. " (trace " .. ft(est - hit) .. " lower)" end
+        elseif confident then
+            ground, src = est, est_src
+        else
+            -- nothing reliable at the target: start above the highest known ground around it and fall
+            local top = est
+            if g.local_max and g.local_max > top then top = g.local_max end
+            if not g.local_max and g.wide_max and g.wide_max > top then top = g.wide_max end
+            if map_z and map_z > top then top = map_z end
+            ground, src, drop = top, "highest known ground nearby", true
+        end
+        -- never below the known ground at the target
+        if confident and ground < est then ground, src = est, est_src end
+
+        local place = ground + (drop and math.max(offset, margin) or offset)
+        local ok, err = move_player(player, x, y, place)
         if not ok then return false, tostring(err) end
-        return true, string.format("teleport called, z offset %.0f", offset)
+
+        tp_follow = {
+            player = player, x = x, y = y, place = place, ground = ground, hit = hit ~= nil,
+            offset = offset, margin = margin, floor_z = floor_z, world = world_ctx,
+            ticks = 0, checks = 0, fixes = 0,
+            until_ticks = math.max(10, math.floor(tp_num("teleport_followup_seconds", 6) * 10)),
+        }
+        local msg = string.format("teleport called, %s above %s (%s)", ft(place - ground), ft(ground), src)
+        if drop then msg = msg .. ", dropping onto the ground" end
+        if hit == nil and why then msg = msg .. "; trace: " .. tostring(why) end
+        if who ~= "only player" then msg = msg .. "; " .. who end
+        return true, msg
+    end
+
+    -- Follow-up after a teleport, every ~0.5 s for teleport_followup_seconds: trace again (collision at the target
+    -- may load once the conductor is there) and lift him if he is under the ground found.
+    local function teleport_followup()
+        local f = tp_follow
+        if not f then return false end
+        f.ticks = f.ticks + 1
+        if f.ticks > f.until_ticks then tp_follow = nil; return false end
+        if f.ticks % 5 ~= 0 then return false end
+        if not util.is_real(f.player) then tp_follow = nil; return false end
+        local px, py, pz = util.actor_pos(f.player)
+        if px == nil then return false end
+        if (px - f.x) ^ 2 + (py - f.y) ^ 2 > 3000 ^ 2 then tp_follow = nil; return false end   -- walked away
+        f.checks = f.checks + 1
+        local hit = ground_trace(f.world, f.player, f.x, f.y, f.floor_z)
+        local ground = f.ground
+        if hit ~= nil then
+            ground = hit
+            f.hit = true
+        elseif not f.hit then
+            ground = f.ground
+        end
+        -- under the ground: lift to just above it
+        if pz < ground - 20 then
+            if f.fixes >= 3 then tp_follow = nil; return false end
+            f.fixes = f.fixes + 1
+            local place = ground + f.offset
+            local ok = move_player(f.player, f.x, f.y, place)
+            util.log(string.format("teleport follow-up: conductor %s under the ground (%s), lifted to %s above it%s",
+                ft(ground - pz), ft(ground), ft(f.offset), ok and "" or " (move failed)"))
+            f.place = place
+            return true
+        end
+        -- placed high without a trace, and a trace now finds ground well below him: fine, he falls onto it
+        return false
     end
 
     -- rename_frame: host only (run() checks is_host first). Sets the frame's in-game name and/or number
@@ -1184,6 +1508,14 @@ return function(config, util, ipc, export, autopilot, mu)
             end
         end)
         if run_job() then ran = true end
+        -- XZX-60: check a recent teleport landed on the ground, not under it
+        if tp_follow then
+            local ok_tp, err_tp = pcall(teleport_followup)
+            if not ok_tp then
+                tp_follow = nil
+                util.log("teleport follow-up error: " .. tostring(err_tp))
+            end
+        end
         if maybe_auto_brake() then ran = true end
         return ran
     end

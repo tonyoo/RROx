@@ -333,7 +333,13 @@ module.exports = function makeBridge(FIXED) {
             const y = Number(args.y);
             const z = Number(args.z);
             if (![x, y, z].every(Number.isFinite)) throw new Error("bad teleport");
-            return { cmd: "teleport", args: { x: x, y: y, z: z } };
+            const out = { x: x, y: y, z: z };
+            // XZX-60: optional ground height estimate from the map (world cm); the mod uses it as a hint.
+            if (args.ground_z != null && args.ground_z !== "") {
+                const gz = Number(args.ground_z);
+                if (Number.isFinite(gz)) out.ground_z = gz;
+            }
+            return { cmd: "teleport", args: out };
         }
         throw new Error("command not available");
     }

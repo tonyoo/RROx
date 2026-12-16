@@ -314,3 +314,13 @@ Shared access after closing the browser (XZX-57). Restart RailLink onto this bui
 234. A used link opened by someone else (or again) shows "This link does not work".
 235. With a visitor connected, restart RailLink (Restart server in the RailLink window, or RailLink.exe --restart): the visitor gets "Invite needed" and the Shared access list is empty.
 236. With a visitor connected and RailLink left running: restart the game, or go back to the main menu / load a save. Within a few seconds the visitor gets "Invite needed" and the list is empty; the log has "share: shared access wiped (...)". Just closing the game and leaving it closed does not wipe by itself; the next game start does.
+
+Teleport onto the ground (XZX-60) - you must be the host. Restart the game onto this RRWorld build (commands.lua and export.lua changed); copy public\map.js and press Ctrl+F5. RailLink.exe only needs rebuilding for the map's ground_z hint; without it the mod still finds the ground.
+
+237. Stand in a valley, turn on Teleport and click a hill or mountain top far above you (100 ft or more higher). You appear just above the ground there (about 16 ft up) and drop onto it. You are not under the map. The ack line says "teleport called, 16 ft above <height> (ground trace)".
+238. Click a spot next to a track on higher ground, and a spot on a bridge or trestle: you land on the ground / on the bridge deck, standing, not falling through.
+239. Click open country far from any track or building: you either land on the ground or appear above it and drop onto it. You do not end up underground.
+240. Click a spot far across the map (terrain may not be loaded there yet): within about 6 seconds you are standing on the ground. If you were put under it, the log shows "teleport follow-up: conductor ... under the ground ... lifted".
+241. Teleport to a lower spot (down into a valley): you land just above the ground there, not high in the air.
+242. send.bat teleport <x> <y> <z> with a z well below the ground at that x/y still lands you on the ground.
+243. Multiplayer host with another player in the world: Teleport moves you (the host), not the other player.
