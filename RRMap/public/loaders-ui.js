@@ -31,12 +31,41 @@
         var graphCache = { src: null, graph: null };
         var footCache = { graph: null, map: {} };
         var widgets = [];      // live status rows { status, move, train, loaderKey }
-        var session = null;    // { loaderKey, trainId, cargo }
-        try { session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { session = null; }
+        // XZX-59: one spotting session per loader, keyed by the loader position key: { loaderKey, loaderId, trainId, cargo,
+        // seen: { CARID: highest load seen while spotting } }. Before, one global session meant starting crane B
+        // replaced crane A's, and the train panel / map rings followed only the last crane used.
+        var sessions = {};
+        try {
+            var rawS = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+            if (rawS && rawS.loaderKey) sessions[rawS.loaderKey] = rawS;            // old single-session format
+            else if (rawS && typeof rawS === "object") sessions = rawS;
+        } catch (e) { sessions = {}; }
+        Object.keys(sessions).forEach(function (k) { if (!sessions[k] || typeof sessions[k] !== "object") delete sessions[k]; else if (!sessions[k].seen) sessions[k].seen = {}; });
         var busy = false;
+        var notes = {};        // loader key -> last result of Spot / Move next car, shown in that loader's box
 
         function store() { try { return window.localStorage; } catch (e) { return null; } }
-        function saveSession() { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) { /* private mode */ } }
+        function saveSession() { try { localStorage.setItem(SESSION_KEY, JSON.stringify(sessions)); } catch (e) { /* private mode */ } }
+        function sessionFor(l) { return l ? sessions[l.key] || null : null; }
+        function startSession(l, tr) {
+            var old = sessions[l.key];
+            sessions[l.key] = { loaderKey: l.key, loaderId: l.id, trainId: tr.loco.id, cargo: l.cargo, seen: (old && old.seen) || {} };
+            saveSession();
+        }
+        function sessionList() { return Object.keys(sessions).map(function (k) { return sessions[k]; }); }
+        function note(l, text, cls) { notes[l.key] = text ? { text: text, cls: cls || "" } : null; }
+        // Remember the highest load seen on each car of the session's train (a stale lower reading does not undo it).
+        function observe(l, tr) {
+            var ss = sessionFor(l);
+            if (!ss || !tr) return;
+            tr.cars.forEach(function (c) {
+                if (!c || c.loco || c.is_tender) return;
+                var amt = Number(c.freight_amount);
+                if (c.freight_amount == null || !isFinite(amt)) return;
+                var k = up(c.id);
+                if (ss.seen[k] == null || amt > ss.seen[k]) ss.seen[k] = amt;
+            });
+        }
         function world() { return host.getWorld() || null; }
         function graph() {
             var t = host.getTracks();
@@ -58,6 +87,12 @@
         }
         function loaders() { return LD.loadersFrom(world()); }
         function loaderByKey(key) { return loaders().filter(function (l) { return l.key === key; })[0] || null; }
+        // XZX-59: the live loader for a box; the object id picks the right one if two loaders share a position key.
+        function loaderFor(l) {
+            var list = loaders();
+            return list.filter(function (x) { return x.key === l.key && String(x.id) === String(l.id); })[0] ||
+                list.filter(function (x) { return x.key === l.key; })[0] || l;
+        }
         function foot(l) {
             var g = graph();
             if (!g) return null;
@@ -89,32 +124,58 @@
         function input(l, tr, mode) {
             var sw = switches();
             return { world: world(), graph: graph(), stateOf: sw.stateOf, idFor: sw.idFor, loader: l, loco: tr.loco, consist: tr.cars,
-                cargo: l.cargo, biasCm: LD.biasFor(store(), l), mode: mode, nameOf: function (id) { var f = host.frameById(id); return f ? host.frameTitle(f) : String(id); },
+                cargo: l.cargo, biasCm: LD.biasFor(store(), l), mode: mode, seen: (sessionFor(l) || {}).seen, nameOf: function (id) { var f = host.frameById(id); return f ? host.frameTitle(f) : String(id); },
                 dispatch: !!(host.features().dispatch === true && window.RailDispatch), holdPressure: A.isSteam(tr.loco) ? true : undefined,
                 autopilotActive: autopilotActive(tr.cars) };
         }
 
-        function move(l, tr, mode, done) {
+        // Live train for a loader's box: re-read every press, so a panel left open never uses an old snapshot.
+        function liveTrain(tr) {
+            if (!tr || !tr.loco) return null;
+            return trainOf(tr.loco.id) || tr;
+        }
+        function move(l, tr0, mode, done) {
+            l = loaderFor(l);
+            var tr = liveTrain(tr0);
+            var label = mode === "next" ? "Move next car" : "Spot " + LD.cargoLabel(l.cargo).toLowerCase();
+            function say(text, cls) { note(l, label + ": " + text, cls); host.setHint("Spotting: " + text); refresh(); host.redraw(); }
+            if (!tr) { say("the train is not in the current snapshot.", "warn"); return; }
             var why = whyNot();
-            if (why) { host.setHint(why); return; }
-            if (!graph()) { host.setHint("Spotting: waiting for track data."); return; }
+            if (why) { say(why, "warn"); return; }
+            if (busy) { say("waiting for the game to answer the last move.", "warn"); return; }
+            if (!graph()) { say("waiting for track data.", "warn"); return; }
             var b = LD.buildSpot(input(l, tr, mode));
             if (b.error || b.done || b.already) {
-                host.setHint("Spotting: " + (b.error || b.text));
-                if (!b.error && b.text) { session = { loaderKey: l.key, trainId: tr.loco.id, cargo: l.cargo }; saveSession(); }
-                refresh(); host.redraw();
+                var t = b.error || b.text;
+                say(t, b.error ? "warn" : "done");
+                if (!b.error && b.text) startSession(l, tr);
                 return;
             }
             busy = true;
-            host.sendCommand("autopilot", b.args, {
-                timeoutMs: 6000,
-                onAck: function (ev) {
-                    busy = false;
-                    host.setHint(b.text + ": " + (ev ? (ev.ok ? "ok" : "refused" + (ev.msg ? " \u2014 " + ev.msg : "")) : "no answer from the game"));
-                    if (ev && ev.ok) { session = { loaderKey: l.key, trainId: tr.loco.id, cargo: l.cargo }; saveSession(); }
-                    if (done) done(ev);
-                    refresh(); host.redraw();
-                }
+            note(l, b.text + " \u2026", "");
+            var settled = false;
+            var guard = setTimeout(function () { if (!settled) { settled = true; busy = false; say("no answer from the game.", "warn"); } }, 8000);
+            var sent;
+            try {
+                sent = host.sendCommand("autopilot", b.args, {
+                    timeoutMs: 6000,
+                    onAck: function (ev) {
+                        if (settled) return;
+                        settled = true; clearTimeout(guard);
+                        busy = false;
+                        var res = ev ? (ev.ok ? "ok" : "refused by the game" + (ev.msg ? " \u2014 " + ev.msg : "")) : "no answer from the game";
+                        note(l, b.text + ": " + res, ev && ev.ok ? "" : "warn");
+                        host.setHint(b.text + ": " + res);
+                        if (ev && ev.ok) startSession(l, tr);
+                        if (done) done(ev);
+                        refresh(); host.redraw();
+                    }
+                });
+            } catch (e) { sent = null; }
+            if (sent && typeof sent.then === "function") sent.then(null, function (e) {
+                if (settled) return;
+                settled = true; clearTimeout(guard); busy = false;
+                say("could not send the move (" + (e && e.message || e) + ").", "warn");
             });
             refresh();
         }
@@ -122,7 +183,9 @@
         function statusFor(l, tr) {
             if (!graph()) return { text: "Waiting for track data.", cls: "" };
             var sw = switches();
-            return LD.status({ graph: graph(), stateOf: sw.stateOf, loader: l, loco: tr.loco, consist: tr.cars, cargo: l.cargo, biasCm: LD.biasFor(store(), l) });
+            observe(l, tr);
+            return LD.status({ graph: graph(), stateOf: sw.stateOf, loader: l, loco: tr.loco, consist: tr.cars, cargo: l.cargo, biasCm: LD.biasFor(store(), l),
+                seen: (sessionFor(l) || {}).seen });
         }
         // Why "Move next car" is off right now ("" = usable)
         function moveWhy(tr) {
@@ -143,6 +206,9 @@
             var line = el("div", "spot-status", "");
             line.setAttribute("role", "status");
             box.appendChild(line);
+            var res = el("div", "spot-result", "");
+            res.setAttribute("role", "status");
+            box.appendChild(res);
             var acts = el("div", "actions");
             var mv = button(acts, "Move next car", function () { move(l, tr, "next"); }, { cls: "primary",
                 title: "After you load the car at the " + (l.kind === "chute" ? "chute" : "crane") + ": pulls the train so the next car that takes " + LD.cargoLabel(l.cargo).toLowerCase() + " stops at the " + (l.kind === "chute" ? "chute" : "crane") + " (skips cars that take other cargo or are full)." });
@@ -155,29 +221,37 @@
                 host.setHint("Calibrated " + l.label + ": cars stop " + LD.fmtFt(c.biasCm) + (c.biasCm >= 0 ? " along" : " back along") + " the track from the " + (l.kind === "chute" ? "chute" : "crane") + " (" + (host.frameTitle(c.car) || c.car.id) + ").");
                 refresh(); host.redraw();
             }, { title: "Stop a car where the " + (l.kind === "chute" ? "chute" : "crane") + " loads it well (by hand), then press this: later moves stop every car at that spot. Saved in this browser." });
-            button(acts, "Stop spotting", function () { session = null; saveSession(); refresh(); host.redraw(); if (opts.onStop) opts.onStop(); });
+            button(acts, "Stop spotting", function () { delete sessions[l.key]; delete notes[l.key]; saveSession(); refresh(); host.redraw(); if (opts.onStop) opts.onStop(); });
             box.appendChild(acts);
             var bias = LD.biasFor(store(), l);
             var note = el("p", "route-note", "Spot offset " + (bias ? (bias > 0 ? "+" : "-") + LD.fmtFt(bias) + " (calibrated)" : "0 ft (" + (l.kind === "chute" ? (l.spotFrom === "spout" ? "under the spout" : "beside the chute base") : "crane foot") + "; use Calibrate here after a good load)") +
                 ". Moves go the way the reverser points, at up to " + LD.SPOT_MPH + " mph, at most " + LD.fmtFt(LD.CAP_CM) + " each; switches are lined as the train approaches.");
             box.appendChild(note);
             parent.appendChild(box);
-            var wdg = { line: line, move: mv, l: l, trainId: tr.loco.id, box: box, title: mv.title };
+            var wdg = { line: line, res: res, move: mv, l: l, trainId: tr.loco.id, box: box, title: mv.title };
             widgets.push(wdg);
             paint(wdg);
             return box;
         }
         function paint(w) {
-            var l = loaderByKey(w.l.key) || w.l;
+            var l = loaderFor(w.l);
             var tr = trainOf(w.trainId);
             if (!tr) { w.line.textContent = "Train not in the current snapshot."; w.move.disabled = true; return; }
             var st = statusFor(l, tr);
             var txt = st.text + (LD.stockWarning(l) ? " \u2014 " + LD.stockWarning(l) : "");
             if (w.line.textContent !== txt) w.line.textContent = txt;
             w.line.className = "spot-status " + (st.cls || "") + (LD.stockWarning(l) ? " stock0" : "");
-            var why = moveWhy(tr) || (st.noTrack ? "No track near this loader." : "") || (st.cls === "done" ? "Train fully spotted." : "");
+            // XZX-59: only disabled while the train cannot be commanded at all; a planning refusal (wrong direction,
+            // reverser neutral, no matching car, too far) leaves the button live so the press shows the reason here.
+            var why = moveWhy(tr) || (st.noTrack ? "No track near this loader." : "");
             w.move.disabled = !!why;
             w.move.title = why || w.title;
+            if (w.res) {
+                var nt = notes[l.key];
+                var rt = nt ? nt.text : (why && !busy ? why : "");
+                if (w.res.textContent !== rt) w.res.textContent = rt;
+                w.res.className = "spot-result" + (nt && nt.cls ? " " + nt.cls : why ? " warn" : "");
+            }
         }
         function refresh() {
             widgets = widgets.filter(function (w) { return w.line.isConnected !== false; });
@@ -216,17 +290,21 @@
             sb.id = "spot-first";
             panel.appendChild(acts);
             if (why) panel.appendChild(el("p", "route-note", why));
-            if (session && session.loaderKey === l.key && up(session.trainId) && trainOf(session.trainId)) spotBox(panel, l, trainOf(session.trainId));
+            var mine = sessionFor(l);
+            if (mine && up(mine.trainId) && trainOf(mine.trainId)) spotBox(panel, l, trainOf(mine.trainId));
             else spotBox(panel, l, tr);
         }
-        // ---- the train's own panel: shown while that train has a spotting session ----
+        // ---- the train's own panel: one spotting box per loader that has a session with this train ----
         function addTrainPanel(panel, frame) {
-            if (!session || !frame) return;
+            if (!frame) return;
             var tr = trainOf(frame.id);
-            if (!tr || !tr.cars.some(function (c) { return up(c.id) === up(session.trainId); })) return;
-            var l = loaderByKey(session.loaderKey);
-            if (!l) return;
-            spotBox(panel, l, trainOf(session.trainId) || tr);
+            if (!tr) return;
+            sessionList().forEach(function (ss) {
+                if (!tr.cars.some(function (c) { return up(c.id) === up(ss.trainId); })) return;
+                var l = loaderByKey(ss.loaderKey);
+                if (!l) return;
+                spotBox(panel, l, trainOf(ss.trainId) || tr);
+            });
         }
 
         // ---- drawing: loader markers by cargo, the spot tick, and a ring on the spotted car ----
@@ -256,26 +334,27 @@
                 }
                 ctx.fill(); ctx.stroke();
             });
-            if (!session) return;
-            var l = loaderByKey(session.loaderKey), tr = l ? trainOf(session.trainId) : null;
-            if (!l || !tr) return;
-            var st = statusFor(l, tr);
-            var g = graph(), f = foot(l);
-            if (g && f) {
-                var sp = LD.spotOf(g, f, LD.biasFor(store(), l), switches().stateOf);
-                var q = host.worldToScreen(sp.x, sp.y);
-                ctx.strokeStyle = "#ffd24a"; ctx.lineWidth = 3;
-                ctx.beginPath(); ctx.arc(q.sx, q.sy, 4, 0, Math.PI * 2); ctx.stroke();
-            }
-            if (st.spottedId) {
-                var car = host.frameById(st.spottedId);
-                if (car && car.x != null) {
-                    var c = host.worldToScreen(car.x, car.y);
-                    ctx.strokeStyle = st.full ? "#8fe3a5" : "#ffd24a";
-                    ctx.lineWidth = 3;
-                    ctx.beginPath(); ctx.arc(c.sx, c.sy, 13, 0, Math.PI * 2); ctx.stroke();
+            sessionList().forEach(function (ss) {
+                var l = loaderByKey(ss.loaderKey), tr = l ? trainOf(ss.trainId) : null;
+                if (!l || !tr) return;
+                var st = statusFor(l, tr);
+                var g = graph(), f = foot(l);
+                if (g && f) {
+                    var sp = LD.spotOf(g, f, LD.biasFor(store(), l), switches().stateOf);
+                    var q = host.worldToScreen(sp.x, sp.y);
+                    ctx.strokeStyle = "#ffd24a"; ctx.lineWidth = 3;
+                    ctx.beginPath(); ctx.arc(q.sx, q.sy, 4, 0, Math.PI * 2); ctx.stroke();
                 }
-            }
+                if (st.spottedId) {
+                    var car = host.frameById(st.spottedId);
+                    if (car && car.x != null) {
+                        var c = host.worldToScreen(car.x, car.y);
+                        ctx.strokeStyle = st.full ? "#8fe3a5" : "#ffd24a";
+                        ctx.lineWidth = 3;
+                        ctx.beginPath(); ctx.arc(c.sx, c.sy, 13, 0, Math.PI * 2); ctx.stroke();
+                    }
+                }
+            });
         }
         // nearest loader marker to a screen point (px), or null
         function hit(sx, sy, radius) {
@@ -290,7 +369,7 @@
         }
 
         return { draw: draw, hit: hit, addLoaderPanel: addLoaderPanel, addTrainPanel: addTrainPanel, refresh: refresh,
-            loaders: loaders, session: function () { return session; } };
+            loaders: loaders, session: function () { return sessionList()[0] || null; }, sessions: function () { return sessions; } };
     }
 
     window.RailLoadersUI = { create: create };

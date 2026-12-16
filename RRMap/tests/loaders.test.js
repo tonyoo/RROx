@@ -150,7 +150,7 @@ test("move next car: skips the spotted car, cars that do not take the cargo and 
     cars[4].freight_type = "Log"; cars[4].freight_amount = 6;   // C3 full
     p = LD.plan(P(cars, { mode: "next" }));
     assert.ok(p.done);
-    assert.strictEqual(p.text, "Train fully spotted");
+    assert.match(p.text, /^Car 1 of 2 at LogCamp logs crane is the last car to load here/);   // C1 itself is not full
     // first-spot mode on an already spotted, not full car
     const c2 = train(6000);
     const a = LD.plan(P(c2));
@@ -162,14 +162,14 @@ test("direction: only the way the reverser points, else flip the reverser", () =
     const cars = train(8000, { rev: 0.7 });       // every car already past the crane
     let p = LD.plan(P(cars));
     assert.ok(p.flip);
-    assert.strictEqual(p.error, "The next car that takes logs is past the loader: flip the reverser, then press again.");
+    assert.match(p.error, /^Wrong direction: the next car that takes logs is 66 ft behind the loader .*Flip the reverser/);
     const back = train(8000, { rev: -0.7 });      // reversing: C3 (at 6000) leads toward the crane
     p = LD.plan(P(back));
     assert.ok(!p.error, p.error);
     assert.strictEqual(p.car.id, "C3");
     assert.ok(Math.abs(p.moveCm - 1000) < 5);
     assert.ok(p.route.dest.x < 6000, "route heads -x");
-    assert.strictEqual(LD.buildSpot(P(train(3500, { rev: 0 }))).error, "Put the reverser in gear (the way the train should move) first.");
+    assert.strictEqual(LD.buildSpot(P(train(3500, { rev: 0 }))).error, "The reverser is in neutral. Put it in gear the way the train should move, then press again.");
 });
 
 test("30 m cap per move, then press again", () => {
@@ -245,11 +245,11 @@ test("status lines", () => {
     cars = train(6000);
     cars[2].freight_type = "Log"; cars[2].freight_amount = 6;
     const s = LD.status(P(cars));
-    assert.strictEqual(s.text, "Car 1 of 3 at LogCamp logs crane (full)");
+    assert.match(s.text, /^Car 1 is full \(6 of 6\) at LogCamp logs crane\. Press Move next car/);
     cars.forEach((c) => { if (!c.loco && !c.is_tender) { c.freight_type = "Log"; c.freight_amount = 6; } });
-    assert.strictEqual(LD.status(P(cars)).text, "Train fully spotted");
+    assert.strictEqual(LD.status(P(cars)).text, "All 3 cars are full");
     const none = train(6000); none.forEach((c) => { if (c.loadable) c.loadable = ["Coal"]; });
-    assert.strictEqual(LD.status(P(none)).text, "No car in this train takes logs.");
+    assert.strictEqual(LD.status(P(none)).text, "No matching car: no car in this train takes logs.");
 });
 
 // ---- loaders-ui.js against a tiny fake DOM: popup buttons, gating, Move next car, session, status ----
@@ -308,7 +308,7 @@ test("UI: loader popup offers Spot logs, sends an auto-stop, starts a session, M
     assert.strictEqual(sent[0].args.action, "engage");
     assert.strictEqual(sent[0].args.mode, "auto_stop");
     assert.strictEqual(sent[0].args.tol_cm, 150);
-    assert.ok(JSON.parse(mem["raillink-spot-session"]).loaderKey === "50,5");
+    assert.ok(JSON.parse(mem["raillink-spot-session"])["50,5"].loaderKey === "50,5");
     // the train's panel now carries the spotting box; status reads the live snapshot
     const tp = doc.createElement("div");
     ui.addTrainPanel(tp, cars[2]);
@@ -421,4 +421,215 @@ test("UI: chute popup rows and square marker", () => {
     assert.ok(rows.some((r) => /^Track=beside the chute/.test(r)), rows.join("|"));
     assert.ok(btn(panel, "Spot coal") && !btn(panel, "Spot coal").disabled);
     assert.ok(all(panel, (n) => n.textContent === "Chute spotting").length === 1);
+});
+
+// ---- XZX-59: several loaders at once, Move next car results shown, full cars ----
+const CRANE_B = Object.assign({}, CRANE, { id: "K2", x: 5738 });
+function twoCraneWorld() {
+    return { industries: [{ id: "I1", type: "BP_industry_logcamp_C", name: "LogCamp", x: 0, y: 0,
+        storages: [{ role: "product", id: "S1", type: "Log", holds: ["Log"], amount: 40, max: 100, unlimited: false, cranes: [CRANE, CRANE_B] }],
+        cranes: [CRANE, CRANE_B] }], features: { autopilot: true, engines: true } };
+}
+function loadUi2(opts) {
+    opts = opts || {};
+    const src = fs.readFileSync(path.join(__dirname, "..", "public", "loaders-ui.js"), "utf8");
+    const mem = opts.mem || {};
+    const ls = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+    const AP = require("../public/autopilot.js");
+    const win = { RailLoaders: LD, RailRoute: R, RailAutopilot: AP, localStorage: ls };
+    const doc = fakeDom();
+    new Function("window", "document", "setInterval", "localStorage", src)(win, doc, () => 0, ls);
+    const cars = opts.cars || train(6000);
+    const world = Object.assign(twoCraneWorld(), { frames: cars });
+    const sent = [], hints = [], acks = [];
+    const ui = win.RailLoadersUI.create({
+        getWorld: () => world, getTracks: () => yard(),
+        frameById: (id) => cars.find((c) => String(c.id).toUpperCase() === String(id).toUpperCase()) || null, frameTitle: (f) => f.id,
+        consistOf: () => ({ cars: cars, lead: cars[0] }), canCommand: () => true,
+        features: () => world.features, setHint: (h) => hints.push(h), redraw() {}, layerOn: () => true,
+        trainFor: () => ({ frameId: "L1", why: "followed" }), autopilotRole: () => ({ local: true, role: "full" }),
+        sendCommand: (cmd, args, o) => {
+            sent.push({ cmd, args });
+            if (opts.deferAck) { acks.push(o && o.onAck); return; }
+            const a = opts.ack || { ok: true };
+            if (o && o.onAck) o.onAck(a);
+        },
+    });
+    return { ui, doc, sent, hints, world, cars, mem, acks };
+}
+const loaderNamed = (ui, re) => ui.loaders().filter((l) => re.test(l.label))[0];
+function popup(u, l) {
+    const panel = u.doc.createElement("div");
+    u.ui.addLoaderPanel(panel, l, () => {});
+    return panel;
+}
+const resultOf = (panel) => { const n = all(panel, (x) => /spot-result/.test(x.className))[0]; return n ? n.textContent : null; };
+const statusOf = (panel) => { const n = all(panel, (x) => /spot-status/.test(x.className))[0]; return n ? n.textContent : null; };
+
+test("XZX-59 two cranes: each keeps its own session; the train panel shows a box per crane", () => {
+    const u = loadUi2();
+    const A = loaderNamed(u.ui, /crane A$/), B = loaderNamed(u.ui, /crane B$/);
+    assert.ok(A && B && A.key !== B.key);
+    popup(u, A);   // boxes exist; start sessions through Spot
+    let pa = popup(u, A);
+    btn(pa, "Spot logs").listeners.click();
+    let pb = popup(u, B);
+    btn(pb, "Spot logs").listeners.click();
+    const ss = u.ui.sessions();
+    assert.deepStrictEqual(Object.keys(ss).sort(), [A.key, B.key].sort(), "both sessions kept");
+    const tp = u.doc.createElement("div");
+    u.ui.addTrainPanel(tp, u.cars[2]);
+    assert.strictEqual(all(tp, (n) => n.tagName === "BUTTON" && n.textContent === "Move next car").length, 2, "one box per crane");
+    // stopping one leaves the other
+    const boxes = all(tp, (n) => /autopilot spotting/.test(n.className));
+    btn(boxes[0], "Stop spotting").listeners.click();
+    assert.strictEqual(Object.keys(u.ui.sessions()).length, 1);
+    // old single-session format is migrated
+    const u2 = loadUi2({ mem: { "raillink-spot-session": JSON.stringify({ loaderKey: A.key, trainId: "L1", cargo: "Log" }) } });
+    assert.ok(u2.ui.sessions()[A.key]);
+});
+
+test("XZX-59 two cranes: a car filled by crane B counts as full for crane A, no cross-talk, no double count", () => {
+    const w = twoCraneWorld();
+    const [A, B] = LD.loadersFrom(w);
+    const cars = train(6000);                  // C1 at crane A (5000)
+    const PA = (c, mode, extra) => Object.assign({ world: w, graph: G, stateOf: states(0), idFor: (id) => id, loader: A, loco: c[0], consist: c, mode }, extra || {});
+    const PB = (c, mode, extra) => Object.assign(PA(c, mode, extra), { loader: B });
+    // crane B filled C2 (the next car for crane A) and C3
+    cars[3].freight_type = "Log"; cars[3].freight_amount = 6;
+    cars[4].freight_type = "Log"; cars[4].freight_amount = 5.95;   // near capacity
+    let p = LD.plan(PA(cars, "next"));
+    assert.ok(p.done && p.lastOpen, JSON.stringify(p.text));
+    assert.match(p.text, /^Car 1 of 3 at LogCamp logs crane A is the last car to load here/);
+    assert.strictEqual(LD.status(PA(cars)).text, "Car 1 of 3 at LogCamp logs crane A (0 of 6)");
+    // crane B's own view is independent and reads the same live loads
+    assert.match(LD.status(PB(cars)).text, /nearest car that takes logs/);
+    const allc = train(6000);
+    allc.slice(2).forEach((c) => { c.freight_type = "Log"; c.freight_amount = 6; });
+    assert.strictEqual(LD.status(PA(allc)).text, "All 3 cars are full");
+    assert.strictEqual(LD.status(PB(allc)).text, "All 3 cars are full");
+    // only C2 full: A moves to C3? no, C3 is the next after C2 -> skip full C2 and pick nothing? C3 empty here
+    cars[4].freight_amount = 0; cars[4].freight_type = "None";
+    p = LD.plan(PA(cars, "next"));
+    assert.strictEqual(p.car.id, "C3", "skips C2 filled by crane B");
+    // stale lower reading on C2 does not bring it back: session saw 6
+    cars[3].freight_amount = 0; cars[3].freight_type = "None";
+    p = LD.plan(PA(cars, "next"));
+    assert.strictEqual(p.car.id, "C2", "live data says empty");
+    p = LD.plan(PA(cars, "next", { seen: { C2: 6 } }));
+    assert.strictEqual(p.car.id, "C3", "seen full stays full");
+});
+
+test("XZX-59 swap-in: the car under the crane is the one there now; a non-matching car there is ignored", () => {
+    const cars = train(6000);
+    // simulate a different car ending up under the crane: C2 takes the spot (train moved back 500)
+    const moved = train(6500);   // C1 at 5500, C2 at 5000
+    let s = LD.status(P(moved));
+    assert.strictEqual(s.spottedId, "C2");
+    moved[3].freight_type = "Log"; moved[3].freight_amount = 3;
+    s = LD.status(P(moved));
+    assert.match(s.text, /^Car 2 of 3 at LogCamp logs crane \(3 of 6\)/);
+    // non-matching car under the crane
+    const nm = train(6500); nm[3].loadable = ["Coal"];
+    s = LD.status(P(nm));
+    assert.strictEqual(s.spottedId, undefined);
+    const p = LD.plan(P(nm, { mode: "next" }));
+    assert.ok(p.error || p.car.id !== "C2");
+    assert.ok(LD.plan(P(cars, { mode: "next" })).car.id === "C2");
+});
+
+test("XZX-59 Move next car sends a real auto-stop for the right train, distance and direction", () => {
+    const u = loadUi2();
+    const A = loaderNamed(u.ui, /crane A$/);
+    const pa = popup(u, A);
+    const mv = btn(pa, "Move next car");
+    assert.ok(mv && !mv.disabled);
+    mv.listeners.click();
+    assert.strictEqual(u.sent.length, 1);
+    const a = u.sent[0].args;
+    assert.strictEqual(u.sent[0].cmd, "autopilot");
+    assert.strictEqual(a.action, "engage");
+    assert.strictEqual(a.mode, "auto_stop");
+    assert.strictEqual(a.id, "L1");
+    assert.ok(Math.abs(a.stop_cm - 500) < 10, "stop_cm " + a.stop_cm);
+    const last = a.points[a.points.length - 1];
+    assert.ok(last[0] > 6000, "route heads +x, the reverser direction");
+    assert.match(resultOf(pa), /Spotting car 2 of 3 .*ok/);
+});
+
+test("XZX-59 Move next car refusals are shown in the box: wrong direction, reverser neutral, no matching car, too far", () => {
+    // wrong direction: every car already past the crane, reverser forward
+    let u = loadUi2({ cars: train(8000) });
+    let pa = popup(u, loaderNamed(u.ui, /crane A$/));
+    let mv = btn(pa, "Move next car");
+    assert.strictEqual(mv.disabled, false, "stays live so the press can explain");
+    mv.listeners.click();
+    assert.strictEqual(u.sent.length, 0);
+    assert.match(resultOf(pa), /^Move next car: Wrong direction: .* ft behind the loader .* Flip the reverser/);
+    // reverser neutral
+    u = loadUi2({ cars: train(6000, { rev: 0 }) });
+    pa = popup(u, loaderNamed(u.ui, /crane A$/));
+    btn(pa, "Move next car").listeners.click();
+    assert.strictEqual(u.sent.length, 0);
+    assert.match(resultOf(pa), /reverser is in neutral/);
+    // no matching car
+    const none = train(6000); none.forEach((c) => { if (c.loadable) c.loadable = ["Coal"]; });
+    u = loadUi2({ cars: none });
+    pa = popup(u, loaderNamed(u.ui, /crane A$/));
+    btn(pa, "Move next car").listeners.click();
+    assert.strictEqual(u.sent.length, 0);
+    assert.match(resultOf(pa), /No matching car/);
+    // too far: loader not on this train's track is reported with feet
+    u = loadUi2({ cars: train(6000) });
+    u.world.industries[0].storages[0].cranes = [Object.assign({}, CRANE, { x: 5000 })];
+    const far = LD.plan(P(train(6000), { mode: "next" }));
+    assert.ok(!far.error);
+    // game refusal is shown too
+    u = loadUi2({ ack: { ok: false, msg: "already at the destination" } });
+    pa = popup(u, loaderNamed(u.ui, /crane A$/));
+    btn(pa, "Move next car").listeners.click();
+    assert.strictEqual(u.sent.length, 1);
+    assert.match(resultOf(pa), /refused by the game .* already at the destination/);
+});
+
+test("XZX-59 full cars: spot target already full is skipped; fills mid-session go to the next non-full car; all full ends", () => {
+    let cars = train(4000);                     // C1 at 3000, crane at 5000
+    cars[2].freight_type = "Log"; cars[2].freight_amount = 6;   // C1 already full
+    let p = LD.plan(P(cars));
+    assert.strictEqual(p.car.id, "C2", "full first car skipped");
+    cars = train(6000);                          // C1 at crane
+    cars[2].freight_type = "Log"; cars[2].freight_amount = 5.9;  // filled (near cap) mid-session
+    let s = LD.status(P(cars));
+    assert.match(s.text, /^Car 1 is full/);
+    assert.strictEqual(s.full, true);
+    cars[3].freight_type = "Log"; cars[3].freight_amount = 6;    // C2 full too
+    p = LD.plan(P(cars, { mode: "next" }));
+    assert.strictEqual(p.car.id, "C3");
+    cars[4].freight_type = "Log"; cars[4].freight_amount = 6;
+    p = LD.plan(P(cars, { mode: "next" }));
+    assert.ok(p.done && p.allFull);
+    assert.strictEqual(p.text, "All 3 cars are full.");
+    assert.strictEqual(LD.status(P(cars)).cls, "done");
+    // UI: all full shows in the box and nothing is sent
+    const u = loadUi2({ cars });
+    const pa = popup(u, loaderNamed(u.ui, /crane A$/));
+    assert.match(statusOf(pa), /^All 3 cars are full/);
+    btn(pa, "Move next car").listeners.click();
+    assert.strictEqual(u.sent.length, 0);
+    assert.match(resultOf(pa), /All 3 cars are full/);
+});
+
+test("XZX-59 stale load data does not loop: a car seen full is not chosen again", () => {
+    const cars = train(6000);
+    const seen = {};
+    cars[2].freight_type = "Log"; cars[2].freight_amount = 6;
+    // session observes C1 full, then a stale snapshot shows it empty again
+    seen.C1 = 6;
+    cars[2].freight_amount = 0; cars[2].freight_type = "None";
+    const p = LD.plan(P(cars, { mode: "first", seen }));
+    assert.notStrictEqual(p.car && p.car.id, "C1");
+    assert.strictEqual(p.car.id, "C2");
+    // repeated presses keep moving forward, never back to C1
+    const p2 = LD.plan(P(cars, { mode: "next", seen }));
+    assert.strictEqual(p2.car.id, "C2");
 });

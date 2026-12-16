@@ -83,12 +83,26 @@
         if (car && car.freight_type === cargo && num(car.freight_max) > 0) return num(car.freight_max);
         return null;
     }
+    // XZX-59: a car counts as full at or near its capacity (within FULL_FRAC, at least FULL_MIN units), because a
+    // crane often stops a hair under the cap. seen = the session's highest load seen for this car (optional): used
+    // when the live amount reads lower (older snapshot), so a car once seen full is not picked again.
+    var FULL_FRAC = 0.02, FULL_MIN = 0.05;
+    function nearCap(amt, cap) { return amt != null && cap != null && cap > 0 && amt >= cap - Math.max(FULL_MIN, cap * FULL_FRAC); }
     // { full: true/false, amount, cap }: full only when both the load and the capacity are known.
-    function fullness(car, cargo) {
+    function fullness(car, cargo, seen) {
         var amt = num(car && car.freight_amount), cap = capOf(car, cargo);
         var same = car && (car.freight_type === cargo || !car.freight_type || car.freight_type === "None" || amt === 0);
-        return { full: !!(same && amt != null && cap != null && amt >= cap), amount: amt == null ? null : amt, cap: cap };
+        var sn = num(seen);
+        if (sn != null && (amt == null || sn > amt) && same) amt = sn;
+        return { full: !!(same && nearCap(amt, cap)), amount: amt == null ? null : amt, cap: cap };
     }
+    function seenOf(o, car) {
+        var m = o && o.seen;
+        if (!m || !car) return null;
+        var v = m[up(car.id)];
+        return v == null ? m[car.id] : v;
+    }
+    function isFull(o, car, cargo) { return fullness(car, cargo, seenOf(o, car)).full; }
 
     // ---- loaders from world.json ----
     function stockOf(st) {
@@ -217,7 +231,7 @@
         var cars = (consistCars || []).filter(function (c) { return !!c; });
         if (!loco) return { error: "No locomotive in this train." };
         var rev = num(loco.reverser);
-        if (rev == null || Math.abs(rev) < MIN_REVERSER) return { error: "Put the reverser in gear (the way the train should move) first." };
+        if (rev == null || Math.abs(rev) < MIN_REVERSER) return { error: "The reverser is in neutral. Put it in gear the way the train should move, then press again.", reason: "neutral" };
         var li = -1, i;
         for (i = 0; i < cars.length; i++) if (up(cars[i].id) === up(loco.id)) { li = i; break; }
         if (li < 0) return { error: "The locomotive is not in this train." };
@@ -273,6 +287,14 @@
         return null;
     }
 
+    // XZX-59: the car actually under this loader now: the accepting car nearest the spot within the stop zone.
+    // Worked out afresh every call from the live positions, so a car that swapped in is the one reported.
+    function underIndex(cars, acc, L, tol) {
+        var spotted = -1;
+        acc.forEach(function (i) { if (Math.abs(L[i]) <= tol && (spotted < 0 || Math.abs(L[i]) < Math.abs(L[spotted]))) spotted = i; });
+        return spotted;
+    }
+
     // Which car goes next and how far. o: { world, graph, stateOf, idFor, loader, loco, consist (cars),
     //   cargo, biasCm, mode: "first" | "next", nameOf } -> plan or { error } / { done } / { already }
     function plan(o) {
@@ -288,19 +310,23 @@
         var loc = locate({ graph: o.graph, stateOf: o.stateOf, cars: cars, spot: spot });
         if (loc.error) return { error: loc.error };
         var L = loc.L, tol = SPOT_TOL_CM;
-        var acc = [], cand = [];
+        var acc = [], cand = [], fullN = 0;
         cars.forEach(function (c, i) {
             var a = accepts(c, cargo);
             if (!a.ok) return;
             acc.push(i);
-            if (!fullness(c, cargo).full) cand.push(i);
+            if (isFull(o, c, cargo)) fullN++; else cand.push(i);
         });
         var n = acc.length;
         var label = cargoLabel(cargo).toLowerCase();
-        if (!n) return { done: true, text: "No car in this train takes " + label + "." };
-        var spotted = -1;
-        acc.forEach(function (i) { if (Math.abs(L[i]) <= tol && (spotted < 0 || Math.abs(L[i]) < Math.abs(L[spotted]))) spotted = i; });
+        if (!n) return { done: true, reason: "no_match", text: "No matching car: no car in this train takes " + label + ".", cars: cars, L: L, n: 0 };
+        var spotted = underIndex(cars, acc, L, tol);
+        var allFull = function () {
+            return { done: true, reason: "all_full", allFull: true, cars: cars, L: L, n: n,
+                text: "All " + n + (n === 1 ? " car is" : " cars are") + " full." };
+        };
         var pick = -1;
+        if (!cand.length) return allFull();
         if (o.mode === "first") {
             cand.forEach(function (i) { if (L[i] >= -tol && (pick < 0 || L[i] < L[pick])) pick = i; });
             if (pick >= 0 && Math.abs(L[pick]) <= tol) {
@@ -308,12 +334,17 @@
                     text: "Car " + (acc.indexOf(pick) + 1) + " of " + n + " is already at " + o.loader.label + "." };
             }
         } else {
+            // next car ahead of the one under this loader (or, with none there, the nearest one ahead of the spot)
             cand.forEach(function (i) { if (i !== spotted && L[i] > tol && (pick < 0 || L[i] < L[pick])) pick = i; });
         }
         if (pick < 0) {
             var behind = cand.filter(function (i) { return i !== spotted && L[i] < -tol; });
-            if (behind.length) return { error: "The next car that takes " + label + " is past the loader: flip the reverser, then press again.", flip: true };
-            return { done: true, text: "Train fully spotted", cars: cars, L: L, n: n };
+            if (behind.length) return { error: "Wrong direction: the next car that takes " + label + " is " + ft(Math.min.apply(null, behind.map(function (i) { return L[i]; }))) +
+                " behind the loader (past it). Flip the reverser, then press again.", flip: true, reason: "direction" };
+            if (spotted >= 0 && !isFull(o, cars[spotted], cargo)) return { done: true, reason: "last", lastOpen: true, cars: cars, L: L, n: n,
+                text: "Car " + (acc.indexOf(spotted) + 1) + " of " + n + " at " + o.loader.label + " is the last car to load here; no next car that takes " + label + " is left." };
+            if (!fullN) return { done: true, reason: "no_match", text: "No matching car left for " + label + ".", cars: cars, L: L, n: n };
+            return allFull();
         }
         var move = Math.min(L[pick], CAP_CM), capped = L[pick] > CAP_CM;
         // the routed end walks ahead by the move distance, along the switches as set now
@@ -330,6 +361,7 @@
         var route = { trainId: o.loco.id, flip: false, dest: { x: w.end.x, y: w.end.y, spot: res.dest }, result: res,
             plan: R.switchPlan(res, o.stateOf, o.idFor), profile: R.gradeProfile(o.graph, res, {}), lineAhead: true, spotting: true };
         return { route: route, cars: cars, loco: o.loco, car: cars[pick], index: pick, k: acc.indexOf(pick) + 1, n: n,
+            underId: spotted >= 0 ? cars[spotted].id : null,
             moveCm: move, capped: capped, toSpotCm: L[pick], L: L, spot: spot, cargo: cargo };
     }
 
@@ -351,8 +383,9 @@
                 (p.capped ? " (it is " + ft(p.toSpotCm) + " away; press again after this move)" : " (" + ft(p.moveCm) + ")") };
     }
 
-    // Live status for the panel. o: { graph, stateOf, loader, consist, loco, cargo, biasCm }
-    // -> { text, cls, spottedId, k, n } ("Car k of n at <loader>", "Train fully spotted", ...)
+    // Live status for the panel. o: { graph, stateOf, loader, consist, loco, cargo, biasCm, seen }
+    // -> { text, cls, spottedId, k, n, full, allFull } ("Car k of n at <loader>", "Car k is full", "All n cars are full", ...)
+    // XZX-59: the car under the loader is worked out from the live positions on every call.
     function status(o) {
         var cargo = o.cargo || (o.loader && o.loader.cargo);
         var foot = footOf(o.graph, o.loader, o.stateOf);
@@ -361,20 +394,25 @@
         var cars = to.error ? (o.consist || []).slice() : to.cars;
         var loc = locate({ graph: o.graph, stateOf: o.stateOf, cars: cars, spot: spotOf(o.graph, foot, o.biasCm, o.stateOf) });
         if (loc.error) return { text: loc.error, cls: "warn" };
-        var acc = [], spotted = -1, open = 0;
+        var acc = [], open = 0, fullN = 0;
         cars.forEach(function (c, i) {
             if (!accepts(c, cargo).ok) return;
             acc.push(i);
-            if (!fullness(c, cargo).full) open++;
-            if (Math.abs(loc.L[i]) <= SPOT_TOL_CM && (spotted < 0 || Math.abs(loc.L[i]) < Math.abs(loc.L[spotted]))) spotted = i;
+            if (isFull(o, c, cargo)) fullN++; else open++;
         });
+        var spotted = underIndex(cars, acc, loc.L, SPOT_TOL_CM);
         var n = acc.length, label = cargoLabel(cargo).toLowerCase();
-        if (!n) return { text: "No car in this train takes " + label + ".", cls: "warn", n: 0 };
-        if (!open) return { text: "Train fully spotted", cls: "done", n: n, spottedId: spotted >= 0 ? cars[spotted].id : null };
+        if (!n) return { text: "No matching car: no car in this train takes " + label + ".", cls: "warn", n: 0, reason: "no_match" };
+        if (!open) return { text: "All " + n + " car" + (n === 1 ? " is" : "s are") + " full", cls: "done", n: n, fullN: fullN, allFull: true,
+            spottedId: spotted >= 0 ? cars[spotted].id : null };
         if (spotted >= 0) {
-            var f = fullness(cars[spotted], cargo);
-            return { text: "Car " + (acc.indexOf(spotted) + 1) + " of " + n + " at " + o.loader.label + (f.full ? " (full)" : f.amount != null && f.cap != null ? " (" + f.amount + " of " + f.cap + ")" : ""),
-                cls: "ok", spottedId: cars[spotted].id, k: acc.indexOf(spotted) + 1, n: n, full: f.full };
+            var k = acc.indexOf(spotted) + 1;
+            var f = fullness(cars[spotted], cargo, seenOf(o, cars[spotted]));
+            if (f.full) return { text: "Car " + k + " is full" + (f.amount != null && f.cap != null ? " (" + f.amount + " of " + f.cap + ")" : "") +
+                    " at " + o.loader.label + ". Press Move next car for the next car that is not full.",
+                cls: "ok", spottedId: cars[spotted].id, k: k, n: n, full: true, underId: cars[spotted].id };
+            return { text: "Car " + k + " of " + n + " at " + o.loader.label + (f.amount != null && f.cap != null ? " (" + f.amount + " of " + f.cap + ")" : ""),
+                cls: "ok", spottedId: cars[spotted].id, k: k, n: n, full: false, underId: cars[spotted].id, amount: f.amount };
         }
         var near = -1;
         acc.forEach(function (i) { if (near < 0 || Math.abs(loc.L[i]) < Math.abs(loc.L[near])) near = i; });
@@ -415,7 +453,7 @@
     var api = {
         CM_PER_FT: CM_PER_FT, SPOT_TOL_CM: SPOT_TOL_CM, SPOT_MPH: SPOT_MPH, CAP_CM: CAP_CM, FOOT_MAX_CM: FOOT_MAX_CM, STOPPED_MS: STOPPED_MS,
         cargoLabel: cargoLabel, cargoColor: cargoColor, guessLoadable: guessLoadable, loadableOf: loadableOf, accepts: accepts, capOf: capOf,
-        fullness: fullness, loadersFrom: loadersFrom, keyOf: keyOf, stockWarning: stockWarning, footOf: footOf, spotOf: spotOf,
+        fullness: fullness, nearCap: nearCap, loadersFrom: loadersFrom, keyOf: keyOf, stockWarning: stockWarning, footOf: footOf, spotOf: spotOf,
         chainOffsets: chainOffsets, headingAt: headingAt, travelOrder: travelOrder, locate: locate, reservedBy: reservedBy,
         plan: plan, buildSpot: buildSpot, status: status, calibrate: calibrate,
         BIAS_KEY: BIAS_KEY, readBiases: readBiases, biasFor: biasFor, saveBias: saveBias, fmtFt: ft
