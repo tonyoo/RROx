@@ -276,3 +276,11 @@ Bridge folder renamed to %APPDATA%\RailLink (XZX-53) - the new RailLink.exe is a
 203. Map commands work after the switch (switch, engine controls, autopilot engage). The events list shows the acks. Command ids carry on from before (no "skip stale" lines for new commands in RRWorld.log).
 204. "RailLink.exe --restart" stops and starts the map and the hub cleanly (hub connected in /api/status). Autopilot, dispatch and the other map features work as before.
 205. Later, optional: with the game and RailLink closed, %APPDATA%\RROxBridge can be deleted. Start RailLink and the game again: the map still works from %APPDATA%\RailLink.
+206. Ctrl+F5 the map. The top bar has a Theme menu next to Ground (also in Settings). With nothing picked it shows Dark and the map looks exactly as before (dark panels, background image not dimmed).
+207. Pick Light: the top bar, panels (selection, Lists, Layers, Board, Route, Share, Settings, Choose), popups, badges, buttons, inputs, the legend and the hint turn light. Tracks, switches, trains and industries stay readable. Reload: Light is kept.
+208. Pick Dark: panels stay dark and the background image is dimmed (55 % by default) for the game map (Auto, minimap, height lines) and the old bg6/bg11 tiles. Tracks, routes, trains and switches keep their full colours on top.
+209. Settings > Dim background: drag the slider (0-90 %). 0 % is the old undimmed image, 90 % is nearly black. The value is kept after reload. In Light the slider is greyed out.
+210. Pick Auto (system): the map follows the Windows app colour mode. Switch Windows between Light and Dark (Settings > Personalization > Colors) and the map follows without a reload.
+211. Ground: None. Dark: the plain background is dark as before. Light: the plain background is light and the default cream tracks are drawn dark brown so they show; a track colour picked in Settings is kept as is.
+212. Panning and zooming in Dark with the dimmed background stays smooth (the dimming is one overlay per frame).
+213. Status page (/hub.html) has a Theme menu and follows the map's choice; the invite pages ("Open the map", "Invite needed") follow it too. Needs the rebuilt RailLink.exe for the invite pages.

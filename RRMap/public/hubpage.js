@@ -119,3 +119,13 @@
     setInterval(refresh, 2000);
     setInterval(refreshEvents, 2000);
 })();
+
+// XZX-55: theme picker (shared with the map through localStorage "raillink-theme").
+(function () {
+    var T = window.RRTheme, sel = document.getElementById("theme");
+    if (!T || !sel) return;
+    function sync() { sel.value = T.state.mode; }
+    sel.addEventListener("change", function () { T.setMode(sel.value); });
+    T.onChange(sync);
+    sync();
+})();

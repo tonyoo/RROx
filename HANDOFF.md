@@ -504,3 +504,24 @@ Phase 4 docs are done (2026-12-06): `INSTALL.md` (install, turning RRWorld off w
   `ipc_seq.json` in the new folder copies `ipc_seq.json`, `inbox.jsonl`, `hub.token`, `events.jsonl`, `events.prev.jsonl` from the old folder. Old folder never changed.
 - `send.ps1`: same newest-world.json rule.
 - Tests: `node --test RRMap/tests/bridgedir.test.js` (4), `python3 RRWorld/tests/test_bridgedir.py` (14). Checklist 200-205.
+
+## Map dark mode (XZX-55, 2026-12-15)
+
+- Theme: Light, Dark or Auto (system `prefers-color-scheme`). Saved in localStorage `raillink-theme`; the dim amount in `raillink-theme-dim`.
+  Pickers: top bar "Theme" next to Ground, Settings > Theme, and the Status page header.
+- Default: nothing saved = Dark with dim 0 %, which is exactly the look before XZX-55 (the chrome was already dark).
+  Once a theme has been picked, Dark (and Auto on a dark system) dims the background images by 55 % unless the slider was moved.
+- `RRMap/public/theme.js` (new): loaded in `<head>` before the stylesheets in `index.html` and `hub.html`, sets `data-theme`
+  (`light`/`dark`) and `data-theme-mode` on `<html>` before first paint. Listens to system changes (Auto) and `storage` (other tabs).
+  `window.RRTheme`: `setMode`, `setDim`, `state`, `dimAlpha`, `onChange`.
+- CSS: `map.css` and `industries.css` surfaces and status colours moved to CSS variables on `:root` (same dark values as before);
+  `:root[data-theme="light"]` overrides them with a light palette and darker status text colours. `hub.css` likewise.
+- Background: `drawGround()` in `map.js` draws the tiles (`drawTiles`, game maxi/mini/height, old bg6/bg11 and images, inverted too)
+  and then, in dark mode, one `rgba(6, 10, 16, dim)` fillRect over the canvas. Tracks, routes and markers are drawn after it, so they
+  keep their colours; no CSS filter, no alignment change. Plain background (Ground: None): `#1c241c` dark, `#e4dfd2` light.
+  Light + None + default track colour: rails drawn `#5a4a30` so the cream default shows on the light plain background.
+- Invite pages (`share.js`, bundled in RailLink.exe): inline script reads `raillink-theme` and themes the page with CSS variables.
+  Needs a rebuilt exe.
+- Tests: `node --test RRMap/tests/theme.test.js` (5). Browser check on the box with a copy of the live Aurora Falls world: light/dark
+  screenshots of the map, panels, Settings, loco panel, Lists, Status and invite pages; frame timing while panning ~16.7 ms median in both themes.
+- Checklist 206-213. Ctrl+F5 only (plus the exe restart for the invite pages).

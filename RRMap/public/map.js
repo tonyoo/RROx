@@ -719,7 +719,7 @@
         var i = document.createElement("i");
         i.className = "csw";
         i.style.borderColor = braked ? "rgb(" + BRAKE_RGB.join(",") + ")" : color;
-        if (frac > 0) i.style.background = "linear-gradient(90deg, " + color + " " + Math.round(frac * 100) + "%, #121614 " + Math.round(frac * 100) + "%)";
+        if (frac > 0) i.style.background = "linear-gradient(90deg, " + color + " " + Math.round(frac * 100) + "%, " + (themeIsLight() ? "#d9d3c4" : "#121614") + " " + Math.round(frac * 100) + "%)";
         if (braked) i.style.boxShadow = "0 0 0 3px rgba(" + BRAKE_RGB.join(",") + ",0.35)";
         return i;
     }
@@ -1032,6 +1032,31 @@
         drawImageBetween(rec.img, p, q, 0);
     }
 
+    // XZX-55: ground tiles, then in dark mode one translucent dark fill over them (the tracks and markers are
+    // drawn afterwards, so they keep their colours). One fillRect per frame, no per-tile filter.
+    function drawGround() {
+        drawTiles();
+        var a = window.RRTheme ? RRTheme.dimAlpha() : 0;
+        if (!(a > 0) || !activeGround()) return;
+        ctx.save();
+        ctx.filter = "none";
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "rgba(6, 10, 16, " + a.toFixed(3) + ")";
+        ctx.fillRect(0, 0, view.w, view.h);
+        ctx.restore();
+    }
+
+    function themeIsLight() {
+        return !!(window.RRTheme && RRTheme.state.theme === "light");
+    }
+
+    // XZX-55: the default cream track colour disappears on the light plain background (Ground: None).
+    // Only then, and only while the user has not picked their own track colour, draw the rails dark brown.
+    function railColor() {
+        if (themeIsLight() && !activeGround() && String(colors.tracks).toLowerCase() === defaultColors.tracks) return "#5a4a30";
+        return colors.tracks;
+    }
+
     function drawTiles() {
         var set = activeGround();
         if (!set) return;
@@ -1141,7 +1166,7 @@
         });
         // 2. rails (banks have none)
         ctx.lineWidth = 1.6;
-        ctx.strokeStyle = colorWithAlpha(colors.tracks, 0.9);
+        ctx.strokeStyle = colorWithAlpha(railColor(), 0.9);
         vis.forEach(function (v) {
             if (v.cat === "ballast") return;
             if (v.cat === "track" && !trackOn("track")) return;
@@ -1828,10 +1853,10 @@
         if (!dirty) return;
         dirty = false;
         ctx.clearRect(0, 0, view.w, view.h);
-        ctx.fillStyle = "#1c241c";
+        ctx.fillStyle = themeIsLight() ? "#e4dfd2" : "#1c241c";
         ctx.fillRect(0, 0, view.w, view.h);
         var failed = null;
-        [drawTiles, drawTracks, drawRoutePath, drawMarkers, drawLoaders, drawRouteMarks].forEach(function (stage) {
+        [drawGround, drawTracks, drawRoutePath, drawMarkers, drawLoaders, drawRouteMarks].forEach(function (stage) {
             ctx.save();
             try { stage(); } catch (e) { failed = e; }
             ctx.restore();
@@ -4150,6 +4175,34 @@
             draw();
         });
     }
+
+    // XZX-55: theme controls (top bar and Settings) and the dark-mode background dim slider.
+    (function () {
+        var T = window.RRTheme;
+        if (!T) return;
+        var sels = [document.getElementById("theme"), document.getElementById("theme-settings")].filter(Boolean);
+        var dim = document.getElementById("theme-dim");
+        var dimVal = document.getElementById("theme-dim-val");
+        var dimLabel = dim && dim.closest ? dim.closest("label") : null;
+        function sync() {
+            var st = T.state;
+            sels.forEach(function (s) { s.value = st.mode; });
+            if (dim) {
+                dim.value = String(st.dim);
+                dim.disabled = st.theme !== "dark";
+            }
+            if (dimVal) dimVal.textContent = st.dim + "%";
+            if (dimLabel) dimLabel.classList.toggle("inactive", st.theme !== "dark");
+            dirty = true;
+            draw();
+        }
+        sels.forEach(function (s) {
+            s.addEventListener("change", function () { T.setMode(s.value); });
+        });
+        if (dim) dim.addEventListener("input", function () { T.setDim(dim.value); });
+        T.onChange(sync);
+        sync();
+    })();
 
     var groundSelect = document.getElementById("ground");
     if (groundSelect) {

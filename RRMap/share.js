@@ -265,13 +265,20 @@ function httpError(status, msg) {
     return e;
 }
 
-const PAGE_STYLE = "body{font:16px/1.5 'Segoe UI',sans-serif;background:#121814;color:#f3efe4;display:grid;place-items:center;min-height:100vh;margin:0}" +
-    "main{max-width:420px;padding:24px;background:#141a16;border:1px solid #3a463c;border-radius:8px}" +
-    "h1{font-size:20px;margin:0 0 8px}button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #e2a84a;background:#e2a84a;color:#121814;cursor:pointer}p{color:#b7b1a4}";
+// XZX-55: invite pages follow the theme picked on the map (localStorage "raillink-theme", Auto = system).
+const PAGE_STYLE = ":root{color-scheme:dark;--bg:#121814;--ink:#f3efe4;--panel:#141a16;--line:#3a463c;--muted:#b7b1a4;--accent:#e2a84a;--accent-ink:#121814}" +
+    ":root[data-theme=light]{color-scheme:light;--bg:#e9e4d8;--ink:#1f2620;--panel:#faf7f0;--line:#c9c1ad;--muted:#5b6359;--accent:#b7791f;--accent-ink:#fffaf0}" +
+    "body{font:16px/1.5 'Segoe UI',sans-serif;background:var(--bg);color:var(--ink);display:grid;place-items:center;min-height:100vh;margin:0}" +
+    "main{max-width:420px;padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:8px}" +
+    "h1{font-size:20px;margin:0 0 8px}button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer}p{color:var(--muted)}";
+const PAGE_THEME_SCRIPT = "<script>(function(){var d=document.documentElement;function a(){var m=null;try{m=localStorage.getItem('raillink-theme')}catch(e){}" +
+    "if(m!=='light'&&m!=='dark'&&m!=='auto')m='dark';var t=m;if(m==='auto'){var s=false;try{s=matchMedia('(prefers-color-scheme: dark)').matches}catch(e){}t=s?'dark':'light'}" +
+    "d.setAttribute('data-theme',t)}a();try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',a)}catch(e){}" +
+    "addEventListener('storage',function(e){if(!e||e.key==null||e.key==='raillink-theme')a()})})();<\/script>";
 
 function page(title, bodyHtml) {
     return "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
-        "<meta name=\"robots\" content=\"noindex\"><meta name=\"referrer\" content=\"no-referrer\"><title>" + title + "</title><style>" + PAGE_STYLE + "</style></head><body><main>" +
+        "<meta name=\"robots\" content=\"noindex\"><meta name=\"referrer\" content=\"no-referrer\"><title>" + title + "</title>" + PAGE_THEME_SCRIPT + "<style>" + PAGE_STYLE + "</style></head><body><main>" +
         bodyHtml + "</main></body></html>";
 }
 

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RailLink map</title>
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/map.css">
 <link rel="stylesheet" href="/industries.css">
 </head>
@@ -36,6 +37,13 @@
         <option value="bg9">Lake Valley satellite (light)</option>
         <option value="bg10">Lake Valley satellite (dark)</option>
       </optgroup>
+    </select>
+  </label>
+  <label class="ground">Theme
+    <select id="theme" title="Light, dark, or follow the system">
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+      <option value="auto">Auto (system)</option>
     </select>
   </label>
   <button id="zoom-out" type="button" title="Zoom out">−</button>
@@ -83,6 +91,17 @@
     <h2>Settings</h2>
     <button id="settings-close" type="button">Close</button>
   </div>
+  <label class="color ground">Theme
+    <select id="theme-settings" title="Light, dark, or follow the system">
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+      <option value="auto">Auto (system)</option>
+    </select>
+  </label>
+  <label class="theme-dim" title="Dark mode only: how much the background image is darkened">Dim background
+    <input id="theme-dim" type="range" min="0" max="90" step="5" value="0">
+    <output id="theme-dim-val">0%</output>
+  </label>
   <label class="color">Tracks <input id="color-tracks" type="color" value="#e8dcbe"></label>
   <label class="color">Switches <input id="color-switches" type="color" value="#e2a84a"></label>
   <label class="color">Locomotives <input id="color-locos" type="color" value="#d85a30"></label>
