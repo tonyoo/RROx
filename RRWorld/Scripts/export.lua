@@ -575,6 +575,26 @@ return function(config, util, ipc)
             { "unlimited", util.read_bool(obj, "bUnlimitedStorage") },
             { "cranes", cranes },
         })
+        -- XZX-64: an educt (input) storage is where cars unload. Its actor position (and its FreightReceiver's, when
+        -- it has one) is exported so the map can draw and spot the unload point. Keys are left out when unreadable.
+        if role == "educt" then
+            local okp, sx, sy, sz, syaw = pcall(pos_fields, obj)
+            if okp and type(sx) == "number" and type(sy) == "number" then
+                row.kvs[#row.kvs + 1] = { "x", sx }
+                row.kvs[#row.kvs + 1] = { "y", sy }
+                row.kvs[#row.kvs + 1] = { "z", sz }
+                row.kvs[#row.kvs + 1] = { "yaw", syaw }
+            end
+            local recv = util.child(obj, "FreightReceiver")
+            if recv then
+                local okr, rx, ry, rz = pcall(util.actor_pos, recv)
+                if okr and type(rx) == "number" and type(ry) == "number" then
+                    row.kvs[#row.kvs + 1] = { "rx", rx }
+                    row.kvs[#row.kvs + 1] = { "ry", ry }
+                    row.kvs[#row.kvs + 1] = { "rz", rz }
+                end
+            end
+        end
         -- XZX-49: chutes only on product storages (an educt chute would unload, which spotting does not do);
         -- the key is left out when there are none so crane-only worlds export exactly as before.
         if role == "product" then

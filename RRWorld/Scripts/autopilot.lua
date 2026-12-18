@@ -19,6 +19,10 @@
 -- only the helpers' reversers are set, once at engage, to lead x facing, with ControlsSetReverserValue /
 -- SetReverserValue.)
 --
+-- XZX-63: after the autopilot releases the brake, the air brakes of a long train take a long time to bleed off and the
+-- brake readback can drift back toward the applied value meanwhile. That drift is not a manual override: see
+-- "air brakes still bleeding off" below. While it lasts the regulator stays closed and the phase is "releasing brakes".
+--
 -- Manual override: the regulator, brake and reverser are read every tick and compared with what the autopilot last
 -- wrote (the readback right after its own write). A difference of more than autopilot_override_eps means a player
 -- moved a lever, and the autopilot lets go at once without touching anything ("manual override").
@@ -75,6 +79,7 @@ return function(config, util, ipc, export, mu, dispatch, curve)
     local function key(id) return id ~= nil and tostring(id):upper() or "" end
     local boiler_of, read_boiler   -- XZX-44 (defined with the cutoff code below)
     local autofire_mod = nil       -- XZX-47: autofire.lua (set by main.lua), only read for the status
+    local note_brake_write             -- XZX-63 (defined with the brake release code below)
 
     local function cfg(name, default)
         local v = config[name]
@@ -266,6 +271,10 @@ return function(config, util, ipc, export, mu, dispatch, curve)
             curve_cap_ms = s.active and round1(s.curve_cap) or nil,
             curve_src = s.active and ((s.route and s.curve and "route") or (s.ahead and "ahead")) or nil,
             curve_ahead_sig = s.active and s.ahead and s.ahead.sig or nil,
+            -- XZX-63
+            brake_release_pct = s.active and s.rel_pct or nil,
+            brake_release_left_s = s.active and s.rel_left or nil,
+            brake_release_cars = s.active and s.rel_cars or nil,
         }
     end
     -- XZX-37: { {id, facing}, ... } of the helpers driven with the lead
@@ -352,7 +361,8 @@ return function(config, util, ipc, export, mu, dispatch, curve)
         "hold_pressure", "cutoff_state", "cutoff", "cutoff_max", "cutoff_min", "boiler_psi", "boiler_max_psi", "boiler_pct",
         "has_route", "line_ahead", "holding_for", "hold_reason", "hold_cm",
         "autofire_state", "autofire_water", "firebox_pct", "tender_fuel",   -- XZX-47 (were missing from world.json)
-        "curve_slowdown", "curve_state", "curve_limit_ms", "curve_cap_ms", "curve_src", "curve_ahead_sig" }   -- XZX-48
+        "curve_slowdown", "curve_state", "curve_limit_ms", "curve_cap_ms", "curve_src", "curve_ahead_sig",   -- XZX-48
+        "brake_release_pct", "brake_release_left_s", "brake_release_cars" }   -- XZX-63
     local function omap_of(st)
         local kv = {}
         for _, k in ipairs(STATUS_KEYS) do
@@ -789,9 +799,11 @@ return function(config, util, ipc, export, mu, dispatch, curve)
                 hr.rev_w = rv
                 hr.boiler, hr.pmax = boiler_of(h.car)
                 local okr, gr = set_control(hr, "reg", s.reg_w)
+                local prevb = read_brake(hr)
                 local okb, gb = set_control(hr, "brake", s.brake_w)
                 if not okr or not okb then return false, "could not set the levers on helper loco " .. label .. " (MU)" end
                 hr.reg_w, hr.brake_w = gr, gb
+                note_brake_write(s, hr, prevb, gb)   -- XZX-63: a helper whose brake was released at engage
                 s.helpers[#s.helpers + 1] = hr
             end
         end
@@ -853,17 +865,147 @@ return function(config, util, ipc, export, mu, dispatch, curve)
         return true, msg
     end
 
+    -- XZX-63: ---- air brakes still bleeding off after the autopilot's own release ---------------------------
+    -- Since the Kinetic Update the air brakes act along the train with a delay: after the brake lever is released the
+    -- lever readback (MyBrake.BrakeValue) can drift back toward the applied value while the train's air brakes bleed
+    -- off (about 80 s on a 69-car train with 4 locos). The plain override check read that drift as a player moving the
+    -- brake and let go ("manual override (brake)"). Now, after the autopilot itself lowered the brake on a loco, that
+    -- loco is "releasing": a readback above what was written is not an override while it stays at or below the value
+    -- before the release (+ eps) and does not rise again after it started to fall. It ends when the readback is back
+    -- at the written value, or when the autopilot applies the brake again. A readback above the pre-release value, or
+    -- one that rises again after falling, is a player applying the brake: manual override as before. So is a release
+    -- that is still not done after a grace time that grows with the train length (and keeps going while the readback
+    -- is still falling, up to a cap). While any loco of the train is releasing, the regulator stays closed and the
+    -- status says "releasing brakes" with how far the release has gone and the seconds left of the grace time.
+    local function consist_size(car)
+        local seen, list, n = {}, { car }, 0
+        local id0 = util.id_of(car)
+        if id0 then seen[id0] = true end
+        while #list > 0 and n < 250 do
+            local cur = table.remove(list)
+            n = n + 1
+            for _, prop in ipairs({ "CoupledCarFront", "CoupledCarRear" }) do
+                local other = util.child(cur, prop)
+                if other and util.alive(other) then
+                    local oid = util.id_of(other)
+                    if oid and not seen[oid] then
+                        seen[oid] = true
+                        list[#list + 1] = other
+                    end
+                end
+            end
+        end
+        return math.max(1, n)
+    end
+    local function release_grace(s)
+        if s.cars_n == nil then
+            local ok, n = pcall(consist_size, s.car)
+            s.cars_n = ok and n or 1
+        end
+        local g = cfg("autopilot_brake_release_base_s", 10) + cfg("autopilot_brake_release_per_car_s", 1.5) * s.cars_n
+        return math.min(g, cfg("autopilot_brake_release_max_s", 240)), s.cars_n
+    end
+    -- the autopilot wrote 'got' on loco L, whose brake read 'prev' before (prev = L.brake_w)
+    function note_brake_write(s, L, prev, got)
+        if cfg("autopilot_brake_release_wait", true) == false then L.brel = nil; return end
+        if prev == nil or got == nil then return end
+        if got < prev - 0.005 then
+            -- the release may go in steps, and the readback can match each step before drifting back: measure from
+            -- the highest brake since the last settled point (L.bpeak), not just from the previous step
+            local from = math.max(prev, L.bpeak or 0)
+            if L.brel and L.brel.from > from then from = L.brel.from end
+            local grace, n = release_grace(s)
+            if L.brel then
+                L.brel.from = from
+            else
+                L.brel = { from = from, low = from, t = 0, grace = grace, cars = n, fell = false, since_fall = 0 }
+            end
+            L.bpeak = from
+        elseif got > prev + 0.005 then
+            L.brel = nil   -- the autopilot applied the brake again
+            L.bpeak = got
+        end
+    end
+    -- Checks one loco's brake readback. Returns nil (fine), "releasing", or "override".
+    local function brake_check(L, brake, eps, dt)
+        if brake == nil or L.brake_w == nil then return nil end
+        local d = brake - L.brake_w
+        local r = L.brel
+        if math.abs(d) <= eps then
+            if r then
+                -- back where the autopilot left it: released, once it has stayed there for a moment (a drift back
+                -- can come a little later, between two release steps)
+                r.settled = (r.settled or 0) + dt
+                r.pending = false
+                if r.settled >= cfg("autopilot_brake_release_settle_s", 3) then
+                    L.brel = nil
+                    L.bpeak = brake
+                end
+            else
+                L.bpeak = brake
+            end
+            return nil
+        end
+        if r then r.settled = 0 end
+        if not r or d < 0 then
+            -- not our own release bleeding off (or the brake moved below what was written)
+            return "override"
+        end
+        r.t = r.t + dt
+        r.since_fall = r.since_fall + dt
+        if brake > r.from + eps then return "override" end            -- applied harder than before the release
+        if r.fell and brake > r.low + eps then return "override" end  -- rising again after it started to fall
+        if brake < r.low - 0.0005 then   -- any fall counts (a slow bleed moves little per tick)
+            r.low = brake
+            r.since_fall = 0
+            r.fell = true   -- it is coming down (from the pre-release value or from where it drifted back to)
+        end
+        if r.t > r.grace then
+            local falling = r.fell and r.since_fall < cfg("autopilot_brake_release_stall_s", 5)
+            if not (falling and r.t < cfg("autopilot_brake_release_max_s", 240)) then return "override" end
+        end
+        r.pending = true
+        return "releasing"
+    end
+    -- status fields while releasing (worst loco of the train)
+    local function release_status(s)
+        s.rel_pct, s.rel_left, s.rel_cars = nil, nil, nil
+        if not s.active then return false end
+        local any, pct, left, cars = false, nil, nil, nil
+        local function one(L)
+            local r = L.brel
+            -- only while the readback is still away from the written value (not during the settle time after it)
+            if not r or not r.pending then return end
+            any = true
+            local span = r.from - (L.brake_w or 0)
+            local p = span > 0.001 and clamp((r.from - r.low) / span, 0, 1) or 0
+            if pct == nil or p < pct then pct = p end
+            local l = math.max(0, r.grace - r.t)
+            if left == nil or l > left then left = l end
+            cars = r.cars
+        end
+        one(s)
+        for _, h in ipairs(s.helpers or {}) do one(h) end
+        if not any then return false end
+        s.rel_pct, s.rel_left, s.rel_cars = math.floor(pct * 100 + 0.5), math.floor(left + 0.5), cars
+        return true
+    end
+
     -- ---- control loop ---------------------------------------------------------------------------------
     -- The lead's lever and then the same value on every helper. ok, readback (lead) or false, why.
     local function write_all(s, which, value)
         local name = which == "reg" and "regulator" or "brake"
+        local prev = s[which .. "_w"]
         local ok, got = set_control(s, which, value)
         if not ok then return false, name .. " setter did not stick" end
         s[which .. "_w"] = got
+        if which == "brake" then note_brake_write(s, s, prev, got) end   -- XZX-63
         for _, h in ipairs(s.helpers or {}) do
+            local prevh = h[which .. "_w"]
             local okh, goth = set_control(h, which, value)
             if not okh then return false, name .. " setter did not stick on helper loco " .. h.label end
             h[which .. "_w"] = goth
+            if which == "brake" then note_brake_write(s, h, prevh, goth) end   -- XZX-63
         end
         return true, got
     end
@@ -888,7 +1030,14 @@ return function(config, util, ipc, export, mu, dispatch, curve)
         for _, h in ipairs(hs) do
             local reg, brake, rev = read_reg(h), read_brake(h), read_rev(h)
             if reg and h.reg_w and math.abs(reg - h.reg_w) > eps then stop(s, "manual override (regulator on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
-            if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then stop(s, "manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+            if brake and h.brake_w and math.abs(brake - h.brake_w) > eps then
+                -- XZX-63: air brakes still bleeding off after the autopilot's own release are not an override
+                local bc = brake_check(h, brake, eps, s.dt or 0.2)
+                if bc == "override" then stop(s, "manual override (brake on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
+                if bc == "releasing" then s.releasing = true end
+            elseif h.brel and brake then
+                brake_check(h, brake, eps, s.dt or 0.2)   -- back at the written value: release done
+            end
             if rev and h.rev_w and math.abs(rev - h.rev_w) > 0.1 then stop(s, "manual override (reverser on helper loco " .. h.label .. ")", "none", "disengaged"); return nil end
             if util.read_bool_opt(h.car, "bWheelSlip") == true then slip = true end
         end
@@ -959,7 +1108,16 @@ return function(config, util, ipc, export, mu, dispatch, curve)
         -- manual override: a lever is not where the autopilot left it
         local eps = cfg("autopilot_override_eps", 0.06)
         if reg and s.reg_w and math.abs(reg - s.reg_w) > eps then stop(s, "manual override (regulator)", "none", "disengaged"); return end
-        if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then stop(s, "manual override (brake)", "none", "disengaged"); return end
+        s.dt = dt
+        s.releasing = false
+        if brake and s.brake_w and math.abs(brake - s.brake_w) > eps then
+            -- XZX-63: air brakes still bleeding off after the autopilot's own release are not an override
+            local bc = brake_check(s, brake, eps, dt)
+            if bc == "override" then stop(s, "manual override (brake)", "none", "disengaged"); return end
+            if bc == "releasing" then s.releasing = true end
+        elseif s.brel and brake then
+            brake_check(s, brake, eps, dt)   -- back at the written value: release done
+        end
         if rev and s.rev_w and math.abs(rev - s.rev_w) > 0.1 then stop(s, "manual override (reverser)", "none", "disengaged"); return end
         local helper_slip = check_helpers(s, eps)
         if helper_slip == nil then return end
@@ -1058,6 +1216,7 @@ return function(config, util, ipc, export, mu, dispatch, curve)
                     local ok, why = write_all(s, "reg", 0)
                     if not ok then stop(s, why, "safe", "disengaged", false); return end
                 end
+                release_status(s)   -- XZX-63
                 if (s.brake_w or 0) < 0.99 then
                     local ok, why = write_all(s, "brake", 1)
                     if not ok then stop(s, why, "safe", "disengaged", false); return end
@@ -1200,6 +1359,15 @@ return function(config, util, ipc, export, mu, dispatch, curve)
             end
         end
         if brake_cmd > 0.005 and reg_cmd > 0.005 then reg_cmd = 0 end
+
+        -- XZX-63: air brakes still bleeding off after the autopilot's own release: keep the regulator closed (opening
+        -- it against brakes that are still on only spins the wheels), and do not count the time as stuck
+        if release_status(s) then
+            reg_cmd = 0
+            s.need_pull = false
+            s.stuck_t = 0
+            if s.phase ~= "holding" then s.phase = "releasing brakes" end
+        end
 
         -- stuck: wide open and not moving for autopilot_stuck_s
         if reg_cmd >= 0.9 and v < 0.1 then s.stuck_t = s.stuck_t + dt else s.stuck_t = 0 end

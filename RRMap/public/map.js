@@ -506,6 +506,7 @@
     var LAYERS = [
         { key: "industries", label: "Industries" },
         { key: "loaders", label: "Loaders (spotting)" },
+        { key: "unloaders", label: "Unload points (spotting)" },   // XZX-64
         { key: "facilities", label: "Water, sand, coal, firewood" },
         { key: "switches", label: "Switches" },
         { key: "turntables", label: "Turntables" },
@@ -1175,6 +1176,38 @@
         });
         // 3. bumpers: the spline in red plus a stop bar across its free end
         if (trackOn("bumper")) vis.forEach(function (v) { if (v.cat === "bumper") drawBumper(v, ppc); });
+        // 4. XZX-62: diamond crossings. The exported crossing spline is only one of the two rails; RROx drew the
+        // second rail as the same piece turned 90 degrees (cross90) or -45 degrees (cross45) about its middle.
+        if (trackOn("track")) vis.forEach(function (v) { if (isCrossing(v.t)) drawCrossingRail(v); });
+    }
+
+    // Second rail of a crossing: start/end turned about the middle of the piece (UE yaw turns the same way as atan2).
+    function crossingSecondRail(t) {
+        var a = t.start, b = t.end;
+        if (!a || !b || a.x == null || b.x == null) return null;
+        var deg = /cross45/i.test(String(t["class"] || "")) ? -45 : 90;
+        var r = deg * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
+        var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        function turn(p) {
+            var dx = p.x - mx, dy = p.y - my;
+            return { x: mx + dx * c - dy * sn, y: my + dx * sn + dy * c };
+        }
+        return { a: turn(a), b: turn(b) };
+    }
+
+    function drawCrossingRail(v) {
+        var rail = crossingSecondRail(v.t);
+        if (!rail) return;
+        ctx.save();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = colorWithAlpha(railColor(), 0.9);
+        ctx.lineCap = "butt";
+        var p0 = worldToScreen(rail.a.x, rail.a.y), p1 = worldToScreen(rail.b.x, rail.b.y);
+        ctx.beginPath();
+        ctx.moveTo(p0.sx, p0.sy);
+        ctx.lineTo(p1.sx, p1.sy);
+        ctx.stroke();
+        ctx.restore();
     }
 
     function drawBumper(v, ppc) {
@@ -1212,6 +1245,72 @@
         ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
         ctx.fill();
         return p;
+    }
+
+    // ---- Turntables (XZX-62) ----------------------------------------------------
+    // The turntable actor sits on the rim of the pit, one radius from the centre in the direction yaw - 90
+    // (RROx placed the centre the same way). Its deck spline (spline_id) runs from one end of the deck to the
+    // other, so its middle is the pit centre and its length the diameter. The deck angle is the actor yaw plus
+    // TurntableRelativeYaw (checked against the deck spline in live snapshots from Aurora Falls and Lake Valley).
+    var TT_RADIUS_DEFAULT = 625;   // cm, RROx TurntableDefinitions TURNTABLE_I
+    var TT_RADIUS_LARGE = 800;     // cm, RROx TURNTABLE_II (nevada / engine house turntables)
+    var trackByIdCache = { src: null, map: null };
+    function trackById(id) {
+        if (!tracks || !tracks.tracks || id == null) return null;
+        if (trackByIdCache.src !== tracks) {
+            var m = new Map();
+            tracks.tracks.forEach(function (t) { if (t && t.id != null) m.set(String(t.id), t); });
+            trackByIdCache = { src: tracks, map: m };
+        }
+        return trackByIdCache.map.get(String(id)) || null;
+    }
+    function turntableGeom(item) {
+        if (!item || item.x == null || item.y == null) return null;
+        var yaw = Number(item.yaw), rel = Number(item.relative_yaw);
+        if (!isFinite(yaw)) yaw = 0;
+        if (!isFinite(rel)) rel = 0;
+        var deck = (yaw + rel) * Math.PI / 180;
+        var sp = trackById(item.spline_id);
+        if (sp && sp.start && sp.end && sp.start.x != null && sp.end.x != null) {
+            var len = Math.hypot(sp.end.x - sp.start.x, sp.end.y - sp.start.y);
+            if (isFinite(len) && len > 200) {
+                return { cx: (sp.start.x + sp.end.x) / 2, cy: (sp.start.y + sp.end.y) / 2, radius: len / 2, deck: deck, source: "spline" };
+            }
+        }
+        var cls = String(item["class"] || "").toLowerCase();
+        var radius = /nevada|enginehouse|pinevalley|large/.test(cls) ? TT_RADIUS_LARGE : TT_RADIUS_DEFAULT;
+        var th = (yaw - 90) * Math.PI / 180;
+        return { cx: item.x + radius * Math.cos(th), cy: item.y + radius * Math.sin(th), radius: radius, deck: deck, source: "actor" };
+    }
+    function drawTurntable(g) {
+        var c = worldToScreen(g.cx, g.cy);
+        var ppc = P.pxPerCm(view.zoom);
+        var rp = g.radius * ppc;
+        if (!onScreen(c, rp + 20)) return true;
+        if (rp < 5) return false;   // too small to read: let the icon show instead
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(c.sx, c.sy, rp, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(60, 56, 48, 0.55)";
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.5, Math.min(4, 60 * ppc));
+        ctx.strokeStyle = "rgba(20, 20, 18, 0.9)";
+        ctx.stroke();
+        ctx.lineWidth = Math.max(1, Math.min(2.5, 35 * ppc));
+        ctx.strokeStyle = "rgba(170, 160, 135, 0.9)";
+        ctx.stroke();
+        // deck rail
+        var dx = Math.cos(g.deck) * g.radius, dy = Math.sin(g.deck) * g.radius;
+        var a = worldToScreen(g.cx - dx, g.cy - dy), b = worldToScreen(g.cx + dx, g.cy + dy);
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.lineCap = "butt";
+        ctx.lineWidth = Math.max(2.2, Math.min(6, 150 * ppc));
+        ctx.strokeStyle = railColor();
+        ctx.stroke();
+        ctx.restore();
+        return true;
     }
 
     // ---- Switch orientation ----------------------------------------------------
@@ -1261,6 +1360,15 @@
             var dy = t.end.y - t.start.y;
             var len = Math.hypot(dx, dy);
             if (!isFinite(len) || len < 100) return;
+            // XZX-62: face the switch along its start tangent (the toe direction), not the start->end chord.
+            // On left-hand and 3-way switches the exported spline is a diverging leg, so the chord is about
+            // 5.7 degrees off the toe direction and the drawn through leg / "Points face" were wrong.
+            var tg = t.start_tangent;
+            if (tg && isFinite(tg.x) && isFinite(tg.y) && Math.hypot(tg.x, tg.y) > 1) {
+                var tl = Math.hypot(tg.x, tg.y);
+                dx = tg.x / tl * len;
+                dy = tg.y / tl * len;
+            }
             var kind = switchKind(t["class"]);
             map.set(String(t.id), { id: t.id, x: t.start.x, y: t.start.y, fx: dx / len, fy: dy / len, len: len, kind: kind, legs: SWITCH_LEGS[kind],
                 connections: t.connections || {} });
@@ -1634,13 +1742,13 @@
         if (!hit) return;
         // facilities carry their own kind (water, sand, coal, firewood); keep it before tagging the hit kind
         if (hit.kind === "facility" && hit.item.kind && hit.item.kind !== "facility") hit.item.facility_kind = hit.item.kind;
-        hit.item.kind = hit.kind;
+        hit.item.kind = hit.kind === "unloader" ? "unload" : hit.kind;   // XZX-64: unload points keep kind "unload"
         if (hit.kind === "switch") openSwitch(hit.item);
         else if (hit.kind === "engine") openEngine(hit.item);
         else if (hit.kind === "car") openCar(hit.item);
         else if (hit.kind === "industry") openIndustry(hit.item);
         else if (hit.kind === "facility") openFacility(hit.item);
-        else if (hit.kind === "loader") openLoader(hit.item);
+        else if (hit.kind === "loader" || hit.kind === "unloader") openLoader(hit.item);
         else openPlayer(hit.item);
         // XZX-39: clicking a train that has a route focuses that route (only on a user pick, not on refresh)
         if ((hit.kind === "engine" || hit.kind === "car") && routeUI && routeUI.focusTrain) routeUI.focusTrain(hit.item.id);
@@ -1693,6 +1801,11 @@
         (world.turntables || []).forEach(function (item) {
             if (item.x == null || item.y == null) return;
             if (!layerOn("turntables")) return;
+            // XZX-62: draw the pit at its real size with the deck at its real angle (RROx drew a circle of the
+            // turntable radius and the deck as a rail across it). Falls back to the old icon if no geometry.
+            var g = null;
+            try { g = turntableGeom(item); } catch (e) { g = null; }
+            if (g && drawTurntable(g)) return;
             var p = worldToScreen(item.x, item.y);
             if (!onScreen(p, 40)) return;
             if (!drawIcon("turntable", "turntable", p.sx, p.sy, 0, false)) dot(item.x, item.y, "#9a8f6a", 5);
@@ -1906,6 +2019,9 @@
         // XZX-46: crane markers (loader layer) win over the industry they belong to
         found = loadersUI ? loadersUI.hit(sx, sy, hitRadius("industry", 10)) : null;
         if (found) return { kind: "loader", item: found };
+        // XZX-64: unload points, also ahead of the industry they belong to
+        found = loadersUI && loadersUI.hitUnload ? loadersUI.hitUnload(sx, sy, hitRadius("industry", 11)) : null;
+        if (found) return { kind: "unloader", item: found };
         found = nearest(((world && world.industries) || []).filter(function (it) { return layerOn(industryLayer(it)); }), sx, sy, hitRadius("industry", 12));
         if (found) return { kind: "industry", item: found };
         found = layerOn("facilities") ? nearest(world && world.facilities, sx, sy, hitRadius("facility", 12)) : null;
@@ -3245,8 +3361,8 @@
     var lastTrainFrameId = null;
     function openLoader(item) {
         selection = item;
-        item.kind = "loader";
-        showPanel(item.label || "Loader");
+        item.kind = item.kind === "unload" || item.kind === "unloader" ? "unload" : "loader";   // XZX-64
+        showPanel(item.label || (item.kind === "unloader" || item.kind === "unload" ? "Unload point" : "Loader"));
         if (loadersUI) loadersUI.addLoaderPanel(panelBody, item, addRow);
         renderConsist();
         renderLists();
@@ -4101,11 +4217,19 @@
         if (now - hoverTipAt < 80) return;
         hoverTipAt = now;
         var rect = canvas.getBoundingClientRect();
-        var hits = collectHits(ev.clientX - rect.left, ev.clientY - rect.top).filter(function (h) { return h.kind === "engine" || h.kind === "car"; });
+        var hx = ev.clientX - rect.left, hy = ev.clientY - rect.top;
+        var hits = collectHits(hx, hy).filter(function (h) { return h.kind === "engine" || h.kind === "car"; });
         var tip = "";
         if (hits.length) {
             var f = hits[0].item;
             tip = (f.loco ? "Loco · " : "Car · ") + (frameName(f, labelOf(f.type)) || "frame") + (customName(f) && gameLabel(f) ? " (" + gameLabel(f) + ")" : "") + " · " + brakeText(f);
+        }
+        // XZX-64: hover text for a crane / chute or an unload point (industry and cargo)
+        if (!hits.length && loadersUI && !teleportMode) {
+            var hl = loadersUI.hit(hx, hy, hitRadius("industry", 10));
+            var hu = !hl && loadersUI.hitUnload ? loadersUI.hitUnload(hx, hy, hitRadius("industry", 11)) : null;
+            if (hl) tip = hl.label + " · loads " + window.RailLoaders.cargoLabel(hl.cargo);
+            else if (hu) tip = hu.label + " · takes " + window.RailLoaders.cargosText(hu) + (hu.approx ? " · at the industry centre" : "");
         }
         if (canvas.title !== tip) canvas.title = tip;
     });
@@ -4440,7 +4564,7 @@
         features: features, setHint: setHint, layerOn: layerOn, trainFor: trainForLoader,
         autopilotRole: function () { return autopilotUI && autopilotUI.role ? autopilotUI.role() : { local: true, role: "full" }; },
         redraw: function () { dirty = true; draw(); },
-        reopen: function () { if (selection && selection.kind === "loader") openLoader(selection); }
+        reopen: function () { if (selection && (selection.kind === "loader" || selection.kind === "unload")) openLoader(selection); }
     }) : null;
     P.loaders = loadersUI;
     function drawLoaders() { if (loadersUI) loadersUI.draw(); }

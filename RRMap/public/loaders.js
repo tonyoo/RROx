@@ -104,6 +104,128 @@
     }
     function isFull(o, car, cargo) { return fullness(car, cargo, seenOf(o, car)).full; }
 
+
+    // ---- XZX-64: unload points ------------------------------------------------------------------
+    // An industry's input (educt) storages take cargo off cars. RRWorld XZX-64 exports each educt storage's position
+    // (x/y/z, yaw) and its FreightReceiver's (rx/ry/rz) when it has one; an older export has neither, and the
+    // industry's educts are then shown together at the industry position (approx), where "Calibrate here" can move
+    // the spot onto the track. Supply points (water towers, coal tower, wood rick, sand house) are left out, as for
+    // loaders. Unload points are loader-shaped ({ key, kind: "unload", x, y, cargos, label, ... }) so the spotting
+    // maths (foot, spot, locate, travel order, moves) is shared; only which cars count and the wording differ.
+    function isUnload(site) { return !!site && site.kind === "unload"; }
+    function siteWord(site) { return isUnload(site) ? "unload point" : "loader"; }
+    function unloadersFrom(world) {
+        var out = [];
+        ((world && world.industries) || []).forEach(function (ind) {
+            if (!ind || SUPPLY_RE.test(String(ind.type || ""))) return;
+            var name = ind.name || String(ind.type || "Industry").replace(/^BP_/i, "").replace(/_C$/, "");
+            var eds = (ind.storages || []).filter(function (st) { return st && st.role === "educt"; });
+            if (!eds.length) return;
+            var placed = [], loose = [];
+            eds.forEach(function (st) {
+                var holds = (Array.isArray(st.holds) && st.holds.length ? st.holds : (st.type && st.type !== "None" ? [st.type] : []))
+                    .filter(function (c) { return c && c !== "None"; });
+                var rx = num(st.rx), ry = num(st.ry), sx = num(st.x), sy = num(st.y);
+                var cr = (st.cranes || []).filter(function (c) { return c && hasPos(c); })[0];
+                var p = null;
+                if (rx != null && ry != null) p = { x: rx, y: ry, z: num(st.rz) || 0, from: "receiver" };
+                else if (cr) p = { x: num(cr.x), y: num(cr.y), z: num(cr.z) || 0, from: "crane" };
+                else if (sx != null && sy != null) p = { x: sx, y: sy, z: num(st.z) || 0, from: "storage" };
+                var row = { st: st, holds: holds, p: p };
+                if (p) placed.push(row); else loose.push(row);
+            });
+            var rows = placed.slice();
+            if (loose.length && hasPos(ind)) {
+                var holds = [];
+                loose.forEach(function (r) { r.holds.forEach(function (c) { if (holds.indexOf(c) < 0) holds.push(c); }); });
+                rows.push({ st: loose[0].st, sts: loose.map(function (r) { return r.st; }), holds: holds,
+                    p: { x: num(ind.x), y: num(ind.y), z: num(ind.z) || 0, from: "industry" }, approx: true });
+            }
+            var per = {};
+            rows.forEach(function (r) {
+                var pk = r.approx ? "approx" : keyOf(r.p);
+                // two educt storages exported at the same spot become one unload point taking both cargo lists
+                var same = out.filter(function (o) { return o.u && o.ind === ind && o.posKey === pk; })[0];
+                if (same) {
+                    r.holds.forEach(function (c) { if (same.r.holds.indexOf(c) < 0) same.r.holds.push(c); });
+                    if (!same.r.sts) same.r.sts = [same.r.st];
+                    (r.sts || [r.st]).forEach(function (st) { if (same.r.sts.indexOf(st) < 0) same.r.sts.push(st); });
+                    return;
+                }
+                per[pk] = (per[pk] || 0) + 1;
+                out.push({ u: true, ind: ind, name: name, r: r, posKey: pk });
+            });
+            var mine = out.filter(function (o) { return o.u && o.ind === ind; });
+            mine.forEach(function (o, k) {
+                var r = o.r, sts = r.sts || [r.st];
+                var amount = 0, max = 0, known = false, unlimited = false;
+                sts.forEach(function (st) {
+                    if (num(st.amount) != null) { amount += num(st.amount); known = true; }
+                    if (num(st.max) != null) max += num(st.max);
+                    if (st.unlimited === true) unlimited = true;
+                });
+                var u = {
+                    id: r.st.id != null ? r.st.id : ind.id, key: "u:" + (r.st.id != null && !r.approx ? String(r.st.id) : String(ind.id) + ":" + o.posKey),
+                    kind: "unload", cls: "", cargo: r.holds[0] || null, cargos: r.holds.slice(),
+                    x: r.p.x, y: r.p.y, z: r.p.z, yaw: num(r.st.yaw), spotFrom: r.p.from, approx: !!r.approx,
+                    industryId: ind.id, industryName: name, storageIds: sts.map(function (st) { return st.id; }),
+                    stock: { amount: known ? amount : null, max: max || null, unlimited: unlimited, role: "educt" },
+                    label: ""
+                };
+                // the key must survive a game restart (object ids do not): position to the metre, like loaders
+                u.key = "u:" + keyOf(r.p) + (r.approx ? ":i" : "");
+                out[out.indexOf(o)] = u;
+            });
+            var us = out.filter(function (u) { return !u.u && u.industryId === ind.id && u.kind === "unload"; });
+            us.forEach(function (u, k) {
+                u.label = name + " unload point" + (us.length > 1 ? " " + String.fromCharCode(65 + k) : "");
+            });
+        });
+        return out.filter(function (u) { return !u.u; });
+    }
+    function cargosText(u) {
+        var c = (u && u.cargos) || [];
+        return c.length ? c.map(cargoLabel).join(", ") : "any cargo";
+    }
+    function cargoOf(car) {
+        var cur = car && car.freight_type, amt = num(car && car.freight_amount);
+        if (!cur || cur === "None") return null;
+        if (amt != null && amt <= 0) return null;
+        return cur;
+    }
+    // Lowest load seen for this car in the session (unload sessions remember the lowest), or null.
+    function seenLowOf(o, car) {
+        var m = o && o.seenLow;
+        if (!m || !car) return null;
+        var v = m[up(car.id)];
+        return num(v == null ? m[car.id] : v);
+    }
+    // { empty, amount, cap }: empty when the car carries nothing, or at most 2% of its capacity (at least 0.05).
+    function emptiness(car, seenLow) {
+        var amt = num(car && car.freight_amount), cur = cargoOf(car);
+        var cap = cur ? capOf(car, cur) : num(car && car.freight_max);
+        var sn = num(seenLow);
+        if (sn != null && (amt == null || sn < amt)) amt = sn;
+        if (sn != null && sn <= 0) return { empty: true, amount: 0, cap: cap };
+        if (!cur && (amt == null || amt <= 0)) return { empty: true, amount: amt, cap: cap };
+        if (amt != null && amt <= 0) return { empty: true, amount: amt, cap: cap };
+        if (amt != null && cap != null && cap > 0 && amt <= Math.max(FULL_MIN, cap * FULL_FRAC)) return { empty: true, amount: amt, cap: cap };
+        return { empty: false, amount: amt, cap: cap };
+    }
+    // Does this car belong to this unload point's run? It carries cargo the point takes (any cargo when the point
+    // lists none), or it was seen carrying such cargo in this session and is empty now (so it still counts).
+    function unloadMatch(o, site, car) {
+        if (!isFreightCar(car)) return false;
+        var list = (site && site.cargos) || [];
+        var cur = cargoOf(car);
+        if (cur) return !list.length || list.indexOf(cur) >= 0;
+        var had = o && o.hadCargo;
+        var h = had ? (had[up(car.id)] != null ? had[up(car.id)] : had[car.id]) : null;
+        if (h == null) return false;
+        return !list.length || list.indexOf(h) >= 0;
+    }
+    function isEmptyCar(o, car) { return emptiness(car, seenLowOf(o, car)).empty; }
+
     // ---- loaders from world.json ----
     function stockOf(st) {
         if (!st) return null;
@@ -182,9 +304,19 @@
     }
     // A key that survives a game restart (object ids do not): the crane position to the metre.
     function keyOf(p) { return Math.round(Number(p.x) / 100) + "," + Math.round(Number(p.y) / 100); }
+    // "logs" / "logs or coal" / "the cargo it takes" for unload messages
+    function unloadWord(site) {
+        var c = (site && site.cargos) || [];
+        if (!c.length) return "cargo";
+        return c.map(function (x) { return cargoLabel(x).toLowerCase(); }).join(" or ");
+    }
     function stockWarning(loader) {
         var s = loader && loader.stock;
         if (!s || s.unlimited || s.amount == null) return "";
+        if (isUnload(loader)) {
+            if (s.max != null && s.max > 0 && s.amount >= s.max) return loader.industryName + " input storage is full (" + s.amount + " of " + s.max + "); it may not take more.";
+            return "";
+        }
         if (s.amount <= 0) return "No " + cargoLabel(loader.cargo).toLowerCase() + " in stock at " + loader.industryName + ".";
         return "";
     }
@@ -250,7 +382,7 @@
     function locate(o) {
         var R = Rt(), cars = o.cars || [], spot = o.spot;
         if (!cars.length) return { error: "Train not in the current snapshot." };
-        if (!spot) return { error: "No track near this loader." };
+        if (!spot) return { error: "No track near this spot." };
         var off = chainOffsets(cars), ref = -1, best = Infinity, i;
         for (i = 0; i < cars.length; i++) if (hasPos(cars[i])) { var dd = d2(cars[i], spot); if (dd < best) { best = dd; ref = i; } }
         if (ref < 0) return { error: "A car of the train has no position." };
@@ -299,10 +431,11 @@
     //   cargo, biasCm, mode: "first" | "next", nameOf } -> plan or { error } / { done } / { already }
     function plan(o) {
         var R = Rt();
+        var unl = isUnload(o.loader);
         var cargo = o.cargo || (o.loader && o.loader.cargo);
-        if (!cargo) return { error: "This loader has no cargo type." };
+        if (!unl && !cargo) return { error: "This loader has no cargo type." };
         var foot = footOf(o.graph, o.loader, o.stateOf);
-        if (!foot) return { error: "No track near this loader.", noTrack: true };
+        if (!foot) return { error: "No track near this " + siteWord(o.loader) + ".", noTrack: true };
         var to = travelOrder(o.consist, o.loco);
         if (to.error) return { error: to.error };
         var cars = to.cars;
@@ -312,18 +445,24 @@
         var L = loc.L, tol = SPOT_TOL_CM;
         var acc = [], cand = [], fullN = 0;
         cars.forEach(function (c, i) {
+            if (unl) {
+                if (!unloadMatch(o, o.loader, c)) return;
+                acc.push(i);
+                if (isEmptyCar(o, c)) fullN++; else cand.push(i);
+                return;
+            }
             var a = accepts(c, cargo);
             if (!a.ok) return;
             acc.push(i);
             if (isFull(o, c, cargo)) fullN++; else cand.push(i);
         });
         var n = acc.length;
-        var label = cargoLabel(cargo).toLowerCase();
-        if (!n) return { done: true, reason: "no_match", text: "No matching car: no car in this train takes " + label + ".", cars: cars, L: L, n: 0 };
+        var label = unl ? unloadWord(o.loader) : cargoLabel(cargo).toLowerCase();
+        if (!n) return { done: true, reason: "no_match", text: "No matching car: no car in this train " + (unl ? "carries " : "takes ") + label + ".", cars: cars, L: L, n: 0 };
         var spotted = underIndex(cars, acc, L, tol);
         var allFull = function () {
             return { done: true, reason: "all_full", allFull: true, cars: cars, L: L, n: n,
-                text: "All " + n + (n === 1 ? " car is" : " cars are") + " full." };
+                text: "All " + n + (n === 1 ? " car is" : " cars are") + (unl ? " empty." : " full.") };
         };
         var pick = -1;
         if (!cand.length) return allFull();
@@ -339,10 +478,10 @@
         }
         if (pick < 0) {
             var behind = cand.filter(function (i) { return i !== spotted && L[i] < -tol; });
-            if (behind.length) return { error: "Wrong direction: the next car that takes " + label + " is " + ft(Math.min.apply(null, behind.map(function (i) { return L[i]; }))) +
-                " behind the loader (past it). Flip the reverser, then press again.", flip: true, reason: "direction" };
-            if (spotted >= 0 && !isFull(o, cars[spotted], cargo)) return { done: true, reason: "last", lastOpen: true, cars: cars, L: L, n: n,
-                text: "Car " + (acc.indexOf(spotted) + 1) + " of " + n + " at " + o.loader.label + " is the last car to load here; no next car that takes " + label + " is left." };
+            if (behind.length) return { error: "Wrong direction: the next car that " + (unl ? "carries " : "takes ") + label + " is " + ft(Math.min.apply(null, behind.map(function (i) { return L[i]; }))) +
+                " behind the " + siteWord(o.loader) + " (past it). Flip the reverser, then press again.", flip: true, reason: "direction" };
+            if (spotted >= 0 && !(unl ? isEmptyCar(o, cars[spotted]) : isFull(o, cars[spotted], cargo))) return { done: true, reason: "last", lastOpen: true, cars: cars, L: L, n: n,
+                text: "Car " + (acc.indexOf(spotted) + 1) + " of " + n + " at " + o.loader.label + " is the last car to " + (unl ? "unload" : "load") + " here; no next car that " + (unl ? "carries " : "takes ") + label + " is left." };
             if (!fullN) return { done: true, reason: "no_match", text: "No matching car left for " + label + ".", cars: cars, L: L, n: n };
             return allFull();
         }
@@ -352,7 +491,7 @@
         var s0 = R.snap(o.graph, lead.x, lead.y, { maxDist: 3000, stateOf: o.stateOf });
         if (!s0 || !h0) return { error: "The train is not on the track." };
         var w = R.walkFrom(o.graph, s0, dirAt(o.graph, s0, h0), move, o.stateOf);
-        if (w.deadEnd || w.length < move - 5) return { error: "The track ends " + ft(w.length) + " ahead of the train; there is no room to pull that car up to the loader." };
+        if (w.deadEnd || w.length < move - 5) return { error: "The track ends " + ft(w.length) + " ahead of the train; there is no room to pull that car up to the " + siteWord(o.loader) + "." };
         var res = R.routeFrom(o.graph, { x: lead.x, y: lead.y, hx: h0.x, hy: h0.y }, w.end, { stateOf: o.stateOf, allowReverse: false, maxSnap: 3000 });
         if (!res || res.error) return { error: "Could not trace the track ahead (" + (res && res.error || "no path") + ")." };
         if (Math.abs(res.length - move) > 300) return { error: "Could not trace a clean path ahead of the train (check the switches ahead)." };
@@ -387,26 +526,43 @@
     // -> { text, cls, spottedId, k, n, full, allFull } ("Car k of n at <loader>", "Car k is full", "All n cars are full", ...)
     // XZX-59: the car under the loader is worked out from the live positions on every call.
     function status(o) {
+        var unl = isUnload(o.loader);
         var cargo = o.cargo || (o.loader && o.loader.cargo);
         var foot = footOf(o.graph, o.loader, o.stateOf);
-        if (!foot) return { text: "No track near this loader.", cls: "warn", noTrack: true };
+        if (!foot) return { text: "No track near this " + siteWord(o.loader) + ".", cls: "warn", noTrack: true };
         var to = travelOrder(o.consist, o.loco);
         var cars = to.error ? (o.consist || []).slice() : to.cars;
         var loc = locate({ graph: o.graph, stateOf: o.stateOf, cars: cars, spot: spotOf(o.graph, foot, o.biasCm, o.stateOf) });
         if (loc.error) return { text: loc.error, cls: "warn" };
         var acc = [], open = 0, fullN = 0;
         cars.forEach(function (c, i) {
+            if (unl) {
+                if (!unloadMatch(o, o.loader, c)) return;
+                acc.push(i);
+                if (isEmptyCar(o, c)) fullN++; else open++;
+                return;
+            }
             if (!accepts(c, cargo).ok) return;
             acc.push(i);
             if (isFull(o, c, cargo)) fullN++; else open++;
         });
         var spotted = underIndex(cars, acc, loc.L, SPOT_TOL_CM);
-        var n = acc.length, label = cargoLabel(cargo).toLowerCase();
-        if (!n) return { text: "No matching car: no car in this train takes " + label + ".", cls: "warn", n: 0, reason: "no_match" };
-        if (!open) return { text: "All " + n + " car" + (n === 1 ? " is" : "s are") + " full", cls: "done", n: n, fullN: fullN, allFull: true,
+        var n = acc.length, label = unl ? unloadWord(o.loader) : cargoLabel(cargo).toLowerCase();
+        if (!n) return { text: "No matching car: no car in this train " + (unl ? "carries " : "takes ") + label + ".", cls: "warn", n: 0, reason: "no_match" };
+        if (!open) return { text: "All " + n + " car" + (n === 1 ? " is" : "s are") + (unl ? " empty" : " full"), cls: "done", n: n, fullN: fullN, allFull: true,
             spottedId: spotted >= 0 ? cars[spotted].id : null };
         if (spotted >= 0) {
             var k = acc.indexOf(spotted) + 1;
+            if (unl) {
+                var e = emptiness(cars[spotted], seenLowOf(o, cars[spotted]));
+                var carried = cargoOf(cars[spotted]);
+                var amtTxt = e.amount != null ? " (" + (carried ? cargoLabel(carried) + " " : "") + e.amount + (e.cap != null ? " of " + e.cap : "") + ")" : "";
+                if (e.empty) return { text: "Car " + k + " is empty" + (e.amount != null && e.cap != null ? " (" + e.amount + " of " + e.cap + ")" : "") +
+                        " at " + o.loader.label + ". Press Move next car for the next loaded car.",
+                    cls: "ok", spottedId: cars[spotted].id, k: k, n: n, full: true, empty: true, underId: cars[spotted].id };
+                return { text: "Car " + k + " of " + n + " at " + o.loader.label + ", loaded" + amtTxt,
+                    cls: "ok", spottedId: cars[spotted].id, k: k, n: n, full: false, underId: cars[spotted].id, amount: e.amount };
+            }
             var f = fullness(cars[spotted], cargo, seenOf(o, cars[spotted]));
             if (f.full) return { text: "Car " + k + " is full" + (f.amount != null && f.cap != null ? " (" + f.amount + " of " + f.cap + ")" : "") +
                     " at " + o.loader.label + ". Press Move next car for the next car that is not full.",
@@ -416,7 +572,7 @@
         }
         var near = -1;
         acc.forEach(function (i) { if (near < 0 || Math.abs(loc.L[i]) < Math.abs(loc.L[near])) near = i; });
-        return { text: "No car at " + o.loader.label + " (nearest car that takes " + label + " is " + ft(loc.L[near]) + " away)", cls: "", n: n };
+        return { text: "No car at " + o.loader.label + " (nearest car that " + (unl ? "carries " : "takes ") + label + " is " + ft(loc.L[near]) + " away)", cls: "", n: n };
     }
 
     // "Calibrate here": the car nearest the loader's foot, stopped where the crane loads it, gives the bias.
@@ -424,17 +580,17 @@
     function calibrate(o) {
         var R = Rt();
         var foot = footOf(o.graph, o.loader, o.stateOf);
-        if (!foot) return { error: "No track near this loader." };
+        if (!foot) return { error: "No track near this " + siteWord(o.loader) + "." };
         var best = null, bd = Infinity;
         (o.consist || []).forEach(function (c) { if (isFreightCar(c) && hasPos(c)) { var dd = d2(c, foot); if (dd < bd) { bd = dd; best = c; } } });
-        if (!best || bd > BIAS_MAX_CM) return { error: "Stop the car you just loaded at the loader first (no car within " + ft(BIAS_MAX_CM) + " of it)." };
+        if (!best || bd > BIAS_MAX_CM) return { error: "Stop the car you just " + (isUnload(o.loader) ? "unloaded" : "loaded") + " at the " + siteWord(o.loader) + " first (no car within " + ft(BIAS_MAX_CM) + " of it)." };
         var cs = R.snap(o.graph, best.x, best.y, { maxDist: 800, stateOf: o.stateOf });
         if (!cs) return { error: "That car is not on the track." };
         var fw = R.walkFrom(o.graph, foot, 1, BIAS_MAX_CM, o.stateOf, cs);
         if (fw.hit) return { biasCm: Math.round(fw.length), car: best };
         var bw = R.walkFrom(o.graph, foot, -1, BIAS_MAX_CM, o.stateOf, cs);
         if (bw.hit) return { biasCm: -Math.round(bw.length), car: best };
-        return { error: "That car is not on the loader's track." };
+        return { error: "That car is not on the " + siteWord(o.loader) + "'s track." };
     }
 
     // ---- per-loader bias, kept in map settings (localStorage), keyed by the loader position ----
@@ -456,6 +612,8 @@
         fullness: fullness, nearCap: nearCap, loadersFrom: loadersFrom, keyOf: keyOf, stockWarning: stockWarning, footOf: footOf, spotOf: spotOf,
         chainOffsets: chainOffsets, headingAt: headingAt, travelOrder: travelOrder, locate: locate, reservedBy: reservedBy,
         plan: plan, buildSpot: buildSpot, status: status, calibrate: calibrate,
+        unloadersFrom: unloadersFrom, isUnload: isUnload, cargosText: cargosText, cargoOf: cargoOf, emptiness: emptiness,
+        unloadMatch: unloadMatch, isEmptyCar: isEmptyCar, unloadWord: unloadWord,
         BIAS_KEY: BIAS_KEY, readBiases: readBiases, biasFor: biasFor, saveBias: saveBias, fmtFt: ft
     };
     if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -161,6 +161,17 @@ test("status badge text", () => {
     assert.match(AP.statusFor({ active: false, id: "L1", mode: "cruise", phase: "disengaged", reason: "manual override (brake)" }, "L1").text, /manual override/);
 });
 
+// XZX-63: air brakes still bleeding off after the autopilot released them
+test("XZX-63: releasing brakes badge shows the share released and the seconds left", () => {
+    const rel = AP.statusFor({ active: true, id: "L1", mode: "cruise", target_ms: 8.94, phase: "releasing brakes",
+        brake_release_pct: 45, brake_release_left_s: 60, loco_count: 4 }, "L1");
+    assert.strictEqual(rel.text, "Cruise \u00b7 20 mph \u00b7 4 locos \u00b7 Releasing brakes\u2026 45% (up to 60 s left)");
+    const bare = AP.statusFor({ active: true, id: "L1", mode: "auto_stop", phase: "releasing brakes" }, "L1");
+    assert.strictEqual(bare.text, "Auto-stop \u00b7 Releasing brakes\u2026");
+    const off = AP.statusFor({ active: false, id: "L1", mode: "cruise", phase: "disengaged", reason: "manual override (brake)" }, "L1");
+    assert.match(off.text, /manual override \(brake\)/);
+});
+
 // ---- permission gating: run autopilot-ui.js against a tiny fake DOM ----
 function fakeDom() {
     function node(tag) {

@@ -649,6 +649,9 @@ body.route-picking #map { cursor: crosshair; }
 /* XZX-46 crane spotting */
 .autopilot.spotting { border-color: rgba(255, 210, 74, 0.45); }
 .autopilot.spotting .ap-title { color: var(--yellow); }
+/* XZX-64 unload spotting */
+.autopilot.spotting.unloading { border-color: rgba(120, 190, 255, 0.5); }
+.autopilot.spotting.unloading .ap-title { color: #78beff; }
 .spot-status { font-size: 13px; padding: 2px 0; }
 .spot-status.ok { color: var(--yellow); }
 .spot-status.done { color: var(--good-2); }

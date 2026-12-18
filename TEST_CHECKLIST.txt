@@ -324,3 +324,35 @@ Teleport onto the ground (XZX-60) - you must be the host. Restart the game onto 
 241. Teleport to a lower spot (down into a valley): you land just above the ground there, not high in the air.
 242. send.bat teleport <x> <y> <z> with a z well below the ground at that x/y still lands you on the ground.
 243. Multiplayer host with another player in the world: Teleport moves you (the host), not the other player.
+244. Aurora Falls turntable (near the Shay at the balloon loop): zoom in. A pit circle about 41 ft (12.6 m) across is drawn centred on the deck track, not the small icon sitting beside it on the rim. The deck is drawn as a rail across the pit.
+245. Turn the Aurora Falls turntable deck in the game (e.g. line it up with another track). After the next snapshot the deck rail on the map turns to the same angle.
+246. Lake Valley engine house turntable (Pine Valley): the pit is larger, about 56 ft (17 m) across, centred on the deck, with the deck rail along the deck.
+247. Zoom far out (zoom 9 or less) on a turntable: it still shows as the old turntable icon, not an invisible dot.
+248. Left-hand switch: the drawn through leg lies on the straight track and the diverging leg on the branch. Before, the whole switch was turned about 6 degrees, so the through leg drifted off the straight track.
+249. 3-way switch: the through leg follows the straight track, the L leg goes left and the R leg goes right, and the green leg with the arrow is the one the switch is actually lined for.
+250. Left-hand or 3-way switch panel: "Points face" shows the compass direction of the straight track through the switch.
+251. Right-hand switches and the Lake Valley mirror switches (left_mirror / right_mirror) look the same as before: through leg on the straight track, branch on the correct side.
+252. Click a switch on its drawn legs (not only on the icon): the switch panel opens. The panel's "Set state" button throws it and the green leg moves to the new route.
+253. Aurora Falls slip crossings (the diagonal crossings across the yard tracks near the Shay balloon): the crossing rails are drawn through, joining the tracks on both sides. Before, only short stubs showed.
+254. Lake Valley cross90 and cross45 diamonds: both rails of the diamond are drawn and the crossing no longer has a gap.
+255. Turn off the track layer: the crossing rails disappear with the tracks. Crossings still do not appear as switches in the switch panel or lists.
+256. Long air-braked train (about 69 cars, 4 locos in MU) standing with the brakes on: engage Cruise or Auto-stop. The autopilot releases the brakes and the badge shows "Releasing brakes…" with a percentage and "up to N s left". It does not say "manual override (brake)" while the air brakes bleed off (about 80 s).
+257. While "Releasing brakes…" shows, the regulators of all 4 locos stay closed (0). Once the brakes are off the train pulls away by itself and the badge goes back to accelerating / cruising.
+258. While the brakes are bleeding off after the autopilot released them, move the brake lever on the lead loco to apply the brake: the autopilot lets go with "manual override (brake)" and leaves your lever alone.
+259. Same, but move the brake on one of the helper locos: the autopilot lets go with "manual override (brake on helper loco ...)" on the whole train.
+260. After the train is rolling with the brakes released, apply the brake yourself: the autopilot lets go with "manual override (brake)" as before. Moving the regulator or reverser still disengages it too.
+261. Short train with air brakes: engage with the brake on. It releases and drives off without a long "Releasing brakes…" pause and without a false manual override.
+262. Holding short for another train or a switch, then driving on when the hold clears: the train releases its brakes and goes on as before (no false "manual override (brake)").
+
+Unload points and unload spotting (XZX-64). Restart the game onto this RRWorld build (export.lua changed) so the unload point positions are exported; copy public\loaders.js, public\loaders-ui.js, public\map.js and public\map.css and press Ctrl+F5. No RailLink.exe rebuild. Items 244-262 are used by the switches / turntables (XZX-62) and autopilot brake release (XZX-63) patches.
+
+263. Layers: the list has "Unload points (spotting)", ticked. Industries with input storages show downward triangles in a light ring, in the cargo colour, with a dashed line to the track beside them. Crane diamonds and chute squares look as before.
+264. Untick "Unload points (spotting)": the triangles disappear and clicking where one was opens the industry instead. Tick it again: they come back. Unticking "Loaders (spotting)" hides only cranes and chutes.
+265. Hover an unload point: the tooltip reads e.g. "Coalmine unload point A · takes Beams". Hover a crane: "<loader> · loads <cargo>".
+266. Click an unload point: the popup title is "<Industry> unload point" (A, B, ... when the industry has several), with Takes, Industry, Input storage, Position and Track ("beside the unload point (N ft away)"). A car or loco standing on the marker still opens first.
+267. With a train followed or selected, the popup shows the train and "Spot loaded car". Press it: the train pulls up so the nearest car carrying cargo the point takes stops there, and the blue "Unload spotting" box appears with the car status.
+268. Unload that car, then press Move next car: the train moves so the next loaded car carrying that cargo stops at the point, skipping empty cars and cars with other cargo. When every such car is empty the box says "All N cars are empty".
+269. Wrong direction: if the next loaded car is behind the point, the box says "Wrong direction ... behind the unload point ... Flip the reverser".
+270. Stop a car where it unloads well by hand and press Calibrate here: later moves stop cars at that spot, and the spot offset shows in feet.
+271. Stop spotting closes the unload spotting box. Crane / chute spotting still works as before, also while an unload session is open.
+272. Old RRWorld still running (game not restarted): each industry with inputs shows one unload point with a dashed ring at the industry centre, and the popup Position says "industry centre".

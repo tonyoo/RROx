@@ -58,11 +58,20 @@
         function observe(l, tr) {
             var ss = sessionFor(l);
             if (!ss || !tr) return;
+            var unlS = LD.isUnload(l);
+            if (unlS) { if (!ss.seenLow) ss.seenLow = {}; if (!ss.hadCargo) ss.hadCargo = {}; }
             tr.cars.forEach(function (c) {
                 if (!c || c.loco || c.is_tender) return;
                 var amt = Number(c.freight_amount);
                 if (c.freight_amount == null || !isFinite(amt)) return;
                 var k = up(c.id);
+                if (unlS) {
+                    // XZX-64: lowest load seen, and the cargo the car was seen carrying (an emptied car keeps its place)
+                    if (ss.seenLow[k] == null || amt < ss.seenLow[k]) ss.seenLow[k] = amt;
+                    var cur = LD.cargoOf(c);
+                    if (cur) ss.hadCargo[k] = cur;
+                    return;
+                }
                 if (ss.seen[k] == null || amt > ss.seen[k]) ss.seen[k] = amt;
             });
         }
@@ -85,11 +94,14 @@
                 idFor: function (id) { return ids[id] != null ? ids[id] : id; }
             };
         }
+        // XZX-64: unload points share the spotting code; their keys start with "u:".
         function loaders() { return LD.loadersFrom(world()); }
-        function loaderByKey(key) { return loaders().filter(function (l) { return l.key === key; })[0] || null; }
+        function unloaders() { return LD.unloadersFrom(world()); }
+        function sites() { return loaders().concat(unloaders()); }
+        function loaderByKey(key) { return sites().filter(function (l) { return l.key === key; })[0] || null; }
         // XZX-59: the live loader for a box; the object id picks the right one if two loaders share a position key.
         function loaderFor(l) {
-            var list = loaders();
+            var list = sites();
             return list.filter(function (x) { return x.key === l.key && String(x.id) === String(l.id); })[0] ||
                 list.filter(function (x) { return x.key === l.key; })[0] || l;
         }
@@ -124,7 +136,7 @@
         function input(l, tr, mode) {
             var sw = switches();
             return { world: world(), graph: graph(), stateOf: sw.stateOf, idFor: sw.idFor, loader: l, loco: tr.loco, consist: tr.cars,
-                cargo: l.cargo, biasCm: LD.biasFor(store(), l), mode: mode, seen: (sessionFor(l) || {}).seen, nameOf: function (id) { var f = host.frameById(id); return f ? host.frameTitle(f) : String(id); },
+                cargo: l.cargo, biasCm: LD.biasFor(store(), l), mode: mode, seen: (sessionFor(l) || {}).seen, seenLow: (sessionFor(l) || {}).seenLow, hadCargo: (sessionFor(l) || {}).hadCargo, nameOf: function (id) { var f = host.frameById(id); return f ? host.frameTitle(f) : String(id); },
                 dispatch: !!(host.features().dispatch === true && window.RailDispatch), holdPressure: A.isSteam(tr.loco) ? true : undefined,
                 autopilotActive: autopilotActive(tr.cars) };
         }
@@ -137,7 +149,7 @@
         function move(l, tr0, mode, done) {
             l = loaderFor(l);
             var tr = liveTrain(tr0);
-            var label = mode === "next" ? "Move next car" : "Spot " + LD.cargoLabel(l.cargo).toLowerCase();
+            var label = mode === "next" ? "Move next car" : (LD.isUnload(l) ? "Spot loaded car" : "Spot " + LD.cargoLabel(l.cargo).toLowerCase());
             function say(text, cls) { note(l, label + ": " + text, cls); host.setHint("Spotting: " + text); refresh(); host.redraw(); }
             if (!tr) { say("the train is not in the current snapshot.", "warn"); return; }
             var why = whyNot();
@@ -185,7 +197,7 @@
             var sw = switches();
             observe(l, tr);
             return LD.status({ graph: graph(), stateOf: sw.stateOf, loader: l, loco: tr.loco, consist: tr.cars, cargo: l.cargo, biasCm: LD.biasFor(store(), l),
-                seen: (sessionFor(l) || {}).seen });
+                seen: (sessionFor(l) || {}).seen, seenLow: (sessionFor(l) || {}).seenLow, hadCargo: (sessionFor(l) || {}).hadCargo });
         }
         // Why "Move next car" is off right now ("" = usable)
         function moveWhy(tr) {
@@ -202,7 +214,10 @@
         function spotBox(parent, l, tr, opts) {
             opts = opts || {};
             var box = el("div", "autopilot spotting");
-            box.appendChild(el("div", "ap-title", l.kind === "chute" ? "Chute spotting" : "Crane spotting"));
+            var unl = LD.isUnload(l);
+            var noun = unl ? "unload point" : (l.kind === "chute" ? "chute" : "crane");
+            box.appendChild(el("div", "ap-title", unl ? "Unload spotting" : (l.kind === "chute" ? "Chute spotting" : "Crane spotting")));
+            if (unl) box.className += " unloading";
             var line = el("div", "spot-status", "");
             line.setAttribute("role", "status");
             box.appendChild(line);
@@ -211,20 +226,21 @@
             box.appendChild(res);
             var acts = el("div", "actions");
             var mv = button(acts, "Move next car", function () { move(l, tr, "next"); }, { cls: "primary",
-                title: "After you load the car at the " + (l.kind === "chute" ? "chute" : "crane") + ": pulls the train so the next car that takes " + LD.cargoLabel(l.cargo).toLowerCase() + " stops at the " + (l.kind === "chute" ? "chute" : "crane") + " (skips cars that take other cargo or are full)." });
+                title: unl ? "After you unload the car at the unload point: pulls the train so the next car carrying " + LD.unloadWord(l) + " stops there (skips cars carrying other cargo or already empty)."
+                    : "After you load the car at the " + noun + ": pulls the train so the next car that takes " + LD.cargoLabel(l.cargo).toLowerCase() + " stops at the " + noun + " (skips cars that take other cargo or are full)." });
             mv.id = "spot-next";
             button(acts, "Calibrate here", function () {
                 var sw = switches();
                 var c = LD.calibrate({ graph: graph(), stateOf: sw.stateOf, loader: l, consist: tr.cars });
                 if (c.error) { host.setHint("Calibrate: " + c.error); return; }
                 LD.saveBias(store(), l, c.biasCm);
-                host.setHint("Calibrated " + l.label + ": cars stop " + LD.fmtFt(c.biasCm) + (c.biasCm >= 0 ? " along" : " back along") + " the track from the " + (l.kind === "chute" ? "chute" : "crane") + " (" + (host.frameTitle(c.car) || c.car.id) + ").");
+                host.setHint("Calibrated " + l.label + ": cars stop " + LD.fmtFt(c.biasCm) + (c.biasCm >= 0 ? " along" : " back along") + " the track from the " + noun + " (" + (host.frameTitle(c.car) || c.car.id) + ").");
                 refresh(); host.redraw();
-            }, { title: "Stop a car where the " + (l.kind === "chute" ? "chute" : "crane") + " loads it well (by hand), then press this: later moves stop every car at that spot. Saved in this browser." });
+            }, { title: "Stop a car where the " + noun + (unl ? " unloads" : " loads") + " it well (by hand), then press this: later moves stop every car at that spot. Saved in this browser." });
             button(acts, "Stop spotting", function () { delete sessions[l.key]; delete notes[l.key]; saveSession(); refresh(); host.redraw(); if (opts.onStop) opts.onStop(); });
             box.appendChild(acts);
             var bias = LD.biasFor(store(), l);
-            var note = el("p", "route-note", "Spot offset " + (bias ? (bias > 0 ? "+" : "-") + LD.fmtFt(bias) + " (calibrated)" : "0 ft (" + (l.kind === "chute" ? (l.spotFrom === "spout" ? "under the spout" : "beside the chute base") : "crane foot") + "; use Calibrate here after a good load)") +
+            var note = el("p", "route-note", "Spot offset " + (bias ? (bias > 0 ? "+" : "-") + LD.fmtFt(bias) + " (calibrated)" : "0 ft (" + (unl ? (l.approx ? "industry centre, older RRWorld export; calibrate" : "beside the unload point") : l.kind === "chute" ? (l.spotFrom === "spout" ? "under the spout" : "beside the chute base") : "crane foot") + "; use Calibrate here after a good " + (unl ? "unload" : "load") + ")") +
                 ". Moves go the way the reverser points, at up to " + LD.SPOT_MPH + " mph, at most " + LD.fmtFt(LD.CAP_CM) + " each; switches are lined as the train approaches.");
             box.appendChild(note);
             parent.appendChild(box);
@@ -243,7 +259,7 @@
             w.line.className = "spot-status " + (st.cls || "") + (LD.stockWarning(l) ? " stock0" : "");
             // XZX-59: only disabled while the train cannot be commanded at all; a planning refusal (wrong direction,
             // reverser neutral, no matching car, too far) leaves the button live so the press shows the reason here.
-            var why = moveWhy(tr) || (st.noTrack ? "No track near this loader." : "");
+            var why = moveWhy(tr) || (st.noTrack ? "No track near this " + (LD.isUnload(l) ? "unload point" : "loader") + "." : "");
             w.move.disabled = !!why;
             w.move.title = why || w.title;
             if (w.res) {
@@ -263,6 +279,15 @@
         function addLoaderPanel(panel, item, addRow) {
             var l = loaderByKey(item.key) || item;
             var s = l.stock;
+            var unl = LD.isUnload(l);
+            var noun = unl ? "unload point" : (l.kind === "chute" ? "chute" : "crane");
+            if (unl) {
+                addRow(panel, "Takes", LD.cargosText(l));
+                addRow(panel, "Industry", l.industryName);
+                if (s) addRow(panel, "Input storage", s.unlimited ? "unlimited" : (s.amount != null ? s.amount : "?") + (s.max != null ? " / " + s.max : ""));
+                addRow(panel, "Position", l.approx ? "industry centre (this RRWorld export has no unload point positions; restart the game on the new RRWorld, or use Calibrate here)"
+                    : l.spotFrom === "receiver" ? "freight receiver" : l.spotFrom === "crane" ? "unloading crane" : "input storage");
+            } else {
             addRow(panel, "Cargo", LD.cargoLabel(l.cargo));
             addRow(panel, "Industry", l.industryName);
             if (s) addRow(panel, "Stock", s.unlimited ? "unlimited" : (s.amount != null ? s.amount : "?") + (s.max != null ? " / " + s.max : ""));
@@ -270,23 +295,25 @@
                 addRow(panel, "Chute", l.working ? "loading" : "idle");
                 addRow(panel, "Spot point", l.spotFrom === "spout" ? "under the spout" : "beside the chute base (it swings; calibrate if needed)");
             } else addRow(panel, "Crane", l.working ? "working" : "idle");
+            }
             var f = foot(l);
-            addRow(panel, "Track", f ? "beside the " + (l.kind === "chute" ? "chute" : "crane") + " (" + LD.fmtFt(f.dist) + " away)" : "none within " + LD.fmtFt(LD.FOOT_MAX_CM));
+            addRow(panel, "Track", f ? "beside the " + noun + " (" + LD.fmtFt(f.dist) + " away)" : "none within " + LD.fmtFt(LD.FOOT_MAX_CM));
             var warn = LD.stockWarning(l);
             if (warn) panel.appendChild(el("p", "route-note missing spot-stock0", warn));
-            if (!f) { panel.appendChild(el("p", "route-note missing", "No track near this loader.")); return; }
+            if (!f) { panel.appendChild(el("p", "route-note missing", "No track near this " + (unl ? "unload point" : "loader") + ".")); return; }
             var pick = host.trainFor ? host.trainFor(l, f) : null;
             var tr = pick && pick.frameId != null ? trainOf(pick.frameId) : null;
             if (!tr) {
-                panel.appendChild(el("p", "route-note", "Select or follow a train (or bring one near this " + (l.kind === "chute" ? "chute" : "crane") + ") to spot its cars here."));
+                panel.appendChild(el("p", "route-note", "Select or follow a train (or bring one near this " + noun + ") to spot its cars here."));
                 return;
             }
             addRow(panel, "Train", host.frameTitle(tr.loco) + (pick.why ? " (" + pick.why + ")" : ""));
             var why = whyNot();
             var acts = el("div", "actions");
-            var sb = button(acts, "Spot " + LD.cargoLabel(l.cargo).toLowerCase(), function () {
+            var sb = button(acts, unl ? "Spot loaded car" : "Spot " + LD.cargoLabel(l.cargo).toLowerCase(), function () {
                 move(l, tr, "first", function (ev) { if (ev && ev.ok && host.reopen) host.reopen(); });
-            }, { cls: "primary", disabled: !!why, title: why || "Pulls the train so the nearest car that takes this cargo stops at the " + (l.kind === "chute" ? "chute" : "crane") + ". Set the reverser first." });
+            }, { cls: "primary", disabled: !!why, title: why || (unl ? "Pulls the train so the nearest car carrying " + LD.unloadWord(l) + " stops at the unload point. Set the reverser first."
+                : "Pulls the train so the nearest car that takes this cargo stops at the " + noun + ". Set the reverser first.") });
             sb.id = "spot-first";
             panel.appendChild(acts);
             if (why) panel.appendChild(el("p", "route-note", why));
@@ -309,8 +336,7 @@
 
         // ---- drawing: loader markers by cargo, the spot tick, and a ring on the spotted car ----
         function draw() {
-            if (host.layerOn && !host.layerOn("loaders")) return;
-            var ctx = host.ctx, list = loaders();
+            var ctx = host.ctx, list = (host.layerOn && !host.layerOn("loaders")) ? [] : loaders();
             list.forEach(function (l) {
                 var p = host.worldToScreen(l.x, l.y);
                 if (host.onScreen && !host.onScreen(p, 30)) return;
@@ -334,9 +360,12 @@
                 }
                 ctx.fill(); ctx.stroke();
             });
+            drawUnloaders();
             sessionList().forEach(function (ss) {
                 var l = loaderByKey(ss.loaderKey), tr = l ? trainOf(ss.trainId) : null;
                 if (!l || !tr) return;
+                if (LD.isUnload(l) && host.layerOn && !host.layerOn("unloaders")) return;
+                if (!LD.isUnload(l) && host.layerOn && !host.layerOn("loaders")) return;
                 var st = statusFor(l, tr);
                 var g = graph(), f = foot(l);
                 if (g && f) {
@@ -356,6 +385,42 @@
                 }
             });
         }
+        // XZX-64: unload points: a downward triangle (cargo goes down into the industry) in the cargo colour with a
+        // light ring, distinct from crane diamonds and chute squares. Own layer "unloaders".
+        function drawUnloaders() {
+            if (host.layerOn && !host.layerOn("unloaders")) return;
+            var ctx = host.ctx;
+            unloaders().forEach(function (u) {
+                var p = host.worldToScreen(u.x, u.y);
+                if (host.onScreen && !host.onScreen(p, 30)) return;
+                var f = foot(u);
+                if (f) {
+                    var q = host.worldToScreen(f.x, f.y);
+                    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([3, 3]);
+                    ctx.beginPath(); ctx.moveTo(p.sx, p.sy); ctx.lineTo(q.sx, q.sy); ctx.stroke();
+                    ctx.setLineDash([]);
+                }
+                ctx.beginPath(); ctx.arc(p.sx, p.sy, 9, 0, Math.PI * 2);
+                ctx.strokeStyle = u.approx ? "rgba(255,255,255,0.55)" : "#f4f1e8"; ctx.lineWidth = 1.5;
+                if (u.approx) ctx.setLineDash([2, 2]);
+                ctx.stroke(); ctx.setLineDash([]);
+                ctx.beginPath();
+                ctx.moveTo(p.sx - 6, p.sy - 4); ctx.lineTo(p.sx + 6, p.sy - 4); ctx.lineTo(p.sx, p.sy + 6); ctx.closePath();
+                var fill = LD.cargoColor(u.cargo);
+                // very dark cargo colours (coal, crude oil) get a lighter shade so the triangle reads on the dark map
+                var m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(fill);
+                if (m) {
+                    var rgb = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+                    if (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] < 70) fill = "#" + rgb.map(function (v) { return ("0" + Math.round(v + (255 - v) * 0.45).toString(16)).slice(-2); }).join("");
+                }
+                ctx.fillStyle = fill;
+                ctx.strokeStyle = LD.stockWarning(u) ? "#ff6b6b" : "#101410";
+                ctx.lineWidth = 1.5;
+                ctx.fill(); ctx.stroke();
+            });
+        }
         // nearest loader marker to a screen point (px), or null
         function hit(sx, sy, radius) {
             if (host.layerOn && !host.layerOn("loaders")) return null;
@@ -368,8 +433,20 @@
             return best;
         }
 
-        return { draw: draw, hit: hit, addLoaderPanel: addLoaderPanel, addTrainPanel: addTrainPanel, refresh: refresh,
-            loaders: loaders, session: function () { return sessionList()[0] || null; }, sessions: function () { return sessions; } };
+        // nearest unload point marker to a screen point (px), or null
+        function hitUnload(sx, sy, radius) {
+            if (host.layerOn && !host.layerOn("unloaders")) return null;
+            var best = null, bd = radius;
+            unloaders().forEach(function (u) {
+                var p = host.worldToScreen(u.x, u.y);
+                var d = Math.hypot(p.sx - sx, p.sy - sy);
+                if (d < bd) { bd = d; best = u; }
+            });
+            return best;
+        }
+
+        return { draw: draw, hit: hit, hitUnload: hitUnload, addLoaderPanel: addLoaderPanel, addTrainPanel: addTrainPanel, refresh: refresh,
+            loaders: loaders, unloaders: unloaders, session: function () { return sessionList()[0] || null; }, sessions: function () { return sessions; } };
     }
 
     window.RailLoadersUI = { create: create };

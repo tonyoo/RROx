@@ -273,6 +273,14 @@
         return Math.round(ft).toLocaleString("en-US") + " ft";
     }
 
+    // XZX-63: "Releasing brakes…" with the share released and the seconds left of the release grace time
+    function releaseText(ap) {
+        var t = "Releasing brakes\u2026";
+        if (ap.brake_release_pct != null && isFinite(Number(ap.brake_release_pct))) t += " " + Math.round(Number(ap.brake_release_pct)) + "%";
+        if (ap.brake_release_left_s != null && isFinite(Number(ap.brake_release_left_s))) t += " (up to " + Math.round(Number(ap.brake_release_left_s)) + " s left)";
+        return t;
+    }
+
     // Badge text for world.autopilot as it concerns one loco (or any loco when id is omitted).
     //   -> { active, text, cls } ; cls: "on" | "arrived" | "off" | "stopped"
     function statusFor(ap, id, nowSec, nameOf) {
@@ -293,7 +301,9 @@
             // XZX-45: a held train says why ("Holding short for Loco 12")
             var held = (ap.phase === "holding" || ap.holding_for || ap.hold_reason) && Dsp() ? Dsp().holdText(ap, nameOf) : "";
             var curve = held ? "" : curveText(ap);   // XZX-48
-            parts.push(held || curve || ap.phase || "");
+            // XZX-63: air brakes still bleeding off after the autopilot released them
+            var rel = !held && ap.phase === "releasing brakes" ? releaseText(ap) : "";
+            parts.push(held || curve || rel || ap.phase || "");
             return { active: true, text: parts.filter(Boolean).join(" \u00b7 "), cls: ap.phase === "slip" ? "slip" : (held ? "hold" : (curve ? "curve" : "on")),
                 holding: !!held, curve: !!curve };
         }

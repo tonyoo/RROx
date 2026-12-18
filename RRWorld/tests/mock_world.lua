@@ -152,6 +152,18 @@ return function(scripts_dir, sc)
             mystorageproducts1 = cst, mystorageeducts1 = est, Mychute1 = ch2, Mychute2 = ch1 })
     end
 
+    if sc.unload then
+        -- XZX-64: a sawmill: educt storage (Log) with a FreightReceiver, an educt storage (Coal) without one, and a
+        -- product storage. Positions: storage actor location; the receiver is a child actor with its own location.
+        local recv = mkobj("BP_FreightReceiver_C", { X = 3000.0, Y = -400.0, Z = 50.0 })
+        local e1 = mkobj("BP_storage_educt_logs_C", { X = 2800.0, Y = -900.0, Z = 40.0, Yaw = 90.0, HoldableFreightTypes = mkarr({ 2 }),
+            CurrentItemsNum = 0.0, MaxItemsNum = 100.0, bUnlimitedStorage = false, FreightReceiver = recv })
+        local e2 = mkobj("BP_storage_educt_coal_C", { X = 3600.0, Y = -900.0, Z = 40.0, Yaw = 0.0, HoldableFreightTypes = mkarr({ 5 }),
+            CurrentItemsNum = 10.0, MaxItemsNum = 500.0, bUnlimitedStorage = false })
+        industries[#industries + 1] = mkobj("BP_industry_sawmill_C", { X = 3200.0, Y = -1500.0, Z = 0.0, Yaw = 0.0, IndustryName = "Sawmill2",
+            mystorageeducts1 = e1, mystorageeducts2 = e2 })
+    end
+
     function FindAllOf(name)
         counts.find = counts.find + 1
         local src = ({ arrGameModeBase = { gm }, Framecar = frames, SCharacter = players, SplineTrack = tracks, Industry = industries })[name]
